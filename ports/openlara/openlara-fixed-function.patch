@@ -1,0 +1,3398 @@
+diff --git a/src/character.h b/src/character.h
+index 8a5e6c5334ef1b9a1b4ca9237fc0c921c474100e..a045762235c4f0ab399f6e22ad2498342b765de2 100644
+--- a/src/character.h
++++ b/src/character.h
+@@ -4,6 +4,7 @@
+ #include "controller.h"
+ #include "collision.h"
+ #include "sprite.h"
++#include "ffp_model_tint.h"
+ 
+ struct Character : Controller {
+     float   health;
+diff --git a/src/controller.h b/src/controller.h
+index fb1c5a3f226a0d2b54c801799fbcebed4f59d306..390842817d527e61c8f2cdd058a74cc626cfca83 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -1122,17 +1122,44 @@ struct Controller {
+             case TR::Effect::INV_ON         : flags.invisible = true;  break;
+             case TR::Effect::INV_OFF        : flags.invisible = false; break;
+             case TR::Effect::DYN_ON         :
+-                Core::lightColor[1] = vec4(0.6f, 0.5f, 0.1f, 1.0f / 4096.0f);
+-                Core::lightPos[1]   = getPos();
++                Core::setLight(1, vec4(getPos(), 0.0f), vec4(0.6f, 0.5f, 0.1f, 1.0f / 4096.0f));
+                 break;
+             case TR::Effect::DYN_OFF        :
+-                Core::lightColor[1] = vec4(0, 0, 0, 1);
++                Core::setLight(1, Core::lightPos[1], vec4(0, 0, 0, 1));
+                 break;
+             case TR::Effect::FOOTPRINT      : break; // TODO TR3
+             default : ASSERT(false);
+         }
+     }
+ 
++    void playAnimationSound(int id) {
++        int flags = Sound::PAN;
++        const TR::Entity &entity = getEntity();
++        if ((level->version & TR::VER_TR1) && entity.isLara()) {
++            switch (id) {
++                case 0:                        // footsteps
++                case 1: case 5: case 26:        // climbs
++                case 3: case 27:                // slides
++                case TR::SND_LANDING:
++                case 28:                       // shimmy
++                case 29:                       // jump
++                case 32:                       // roll
++                case 54: case 55: case 56:      // ledge grabs
++                    flags |= Sound::LARA_MOVEMENT;
++                    break;
++                default:
++                    break;
++            }
++        }
++        if (level->version == TR::VER_TR1_PC &&
++            ((entity.type == TR::Entity::ENEMY_BAT && id == TR::SND_BAT_FLIGHT) ||
++             ((entity.type == TR::Entity::ENEMY_RAT_LAND || entity.type == TR::Entity::ENEMY_RAT_WATER) &&
++              id == TR::SND_RAT_RUN))) {
++            flags |= Sound::NPC_QUIET_MOVEMENT;
++        }
++        game->playSound(id, pos, flags);
++    }
++
+     virtual void updateAnimation(bool commands) {
+         animation.update();
+ 
+@@ -1181,7 +1208,7 @@ struct Controller {
+                                     if ((sfx & 0x4000) && waterDepth > 0.0f)
+                                         break;
+                                 }
+-                                game->playSound(fx, pos, Sound::PAN);
++                                playAnimationSound(fx);
+                             }
+                         }
+                         break;
+@@ -1409,6 +1436,16 @@ struct Controller {
+         m.up()     = vec4(up, 0.0f);
+         m.right()  = vec4(right * size.x, 0.0f);
+         m.offset() = vec4(center.x, info.floor - 8.0f, center.z, 1.0f);
++        const float alpha = lerp(0.7f, 0.9f, clamp((info.floor - boxA.max.y) / 1024.0f, 0.0f, 1.0f));
++    #if defined(FFP) && defined(_GAPI_GL) && !defined(_GAPI_GLES)
++        const mat4 oldModel = Core::mModel;
++        const bool depthWrite = (Core::renderState & RS_DEPTH_WRITE) != 0;
++        Core::mModel = m;
++        Core::setDepthWrite(false);
++        mesh->renderShadowBlob(alpha);
++        Core::setDepthWrite(depthWrite);
++        Core::mModel = oldModel;
++    #else
+         Core::mModel = m;
+ 
+         Basis b;
+@@ -1418,13 +1455,13 @@ struct Controller {
+         Core::active.shader->setParam(uViewProj, Core::mViewProj * m);
+         Core::setBasis(&b, 1);
+ 
+-        float alpha = lerp(0.7f, 0.9f, clamp((info.floor - boxA.max.y) / 1024.0f, 0.0f, 1.0f) );
+-        float lum   = 1.0f - alpha;
++        const float lum = 1.0f - alpha;
+         Core::setMaterial(lum, lum, lum, alpha);
+ 
+         Core::setDepthWrite(false);
+         mesh->renderShadowBlob();
+         Core::setDepthWrite(true);
++    #endif
+     }
+ 
+     void updateJoints() {
+@@ -1452,11 +1489,17 @@ struct Controller {
+ 
+         uint8 ambient = clamp(int(fAmbient * 255.0f), 0, 255);
+         uint8 alpha   = clamp(int(fAlpha   * 255.0f), 0, 255);
+-        Color32 color(ambient, ambient, ambient, alpha);
+-
+-        vec3 p = pos - Core::viewPos.xyz();
+-
+-        game->getMesh()->addDynSprite(level->spriteSequences[-(getEntity().modelIndex + 1)].sStart + frame, short3(int16(p.x), int16(p.y), int16(p.z)), false, false, color, color);
++    #if defined(FFP) && defined(_GAPI_GL)
++        // Impact sparks use the texture at full brightness with premultiplied coverage.
++        ambient = type == TR::Entity::RICOCHET ? alpha : uint8(uint16(ambient) * alpha / 255);
++    #endif
++        const Color32 color(ambient, ambient, ambient, alpha);
++        const vec3 p = pos - Core::viewPos.xyz();
++        const int sprite = level->spriteSequences[-(getEntity().modelIndex + 1)].sStart + frame;
++        // Water effects keep their authored colors when crossing the waterline.
++        const bool tintWater = type != TR::Entity::WATER_SPLASH && type != TR::Entity::BUBBLE;
++        game->getMesh()->addWorldSprite(sprite, short3(int16(p.x), int16(p.y), int16(p.z)),
++                                        color, getRoomIndex(), tintWater);
+     }
+ 
+     virtual void render(Frustum *frustum, MeshBuilder *mesh, Shader::Type type, bool caustics) {
+@@ -1482,6 +1525,22 @@ struct Controller {
+ 
+         Core::mModel = matrix;
+ 
++        const float tintWaterHeight = waterDepth > 0.0f ? waterLevel :
++                                      (caustics ? Core::params.y : float(TR::NO_WATER));
++        int16 waterRoom = TR::NO_ROOM;
++        int instanceShade = -1;
++        bool worldPickup = false;
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        const TR::Entity &entity = getEntity();
++        if (Core::pass == Core::passCompose && (level->version & TR::VER_TR1) && entity.isLara())
++            waterRoom = getRoomIndex();
++        if (Core::pass == Core::passCompose && level->version == TR::VER_TR1_PC &&
++            type == Shader::ENTITY && !entity.isLara() && entity.type != TR::Entity::CRYSTAL) {
++            instanceShade = entity.intensity;
++            worldPickup = entity.isPickup();
++        }
++    #endif
++
+         if (layers) {
+             uint32 mask = 0;
+ 
+@@ -1504,11 +1563,11 @@ struct Controller {
+ 
+             // render
+                 Core::setBasis(joints, model->mCount);
+-                mesh->renderModel(layers[i].model, caustics);
++                mesh->renderModel(layers[i].model, caustics, false, tintWaterHeight, waterRoom, instanceShade, worldPickup);
+             }
+         } else {
+             Core::setBasis(joints, model->mCount);
+-            mesh->renderModel(model->index, caustics);
++            mesh->renderModel(model->index, caustics, false, tintWaterHeight, waterRoom, instanceShade, worldPickup);
+         }
+     }
+ 
+diff --git a/src/core.h b/src/core.h
+index e7c819b3668f6e57c81060fc314cd8788063afd0..6b133411ca5edd52e6ffcc06895e86a57fdf5e07 100644
+--- a/src/core.h
++++ b/src/core.h
+@@ -351,6 +351,7 @@ namespace Core {
+         bool depthTexture;
+         bool shadowSampler;
+         bool discardFrame;
++        bool environmentCapture;
+         bool derivatives;
+         bool texNPOT;
+         bool tex3D;
+@@ -447,6 +448,30 @@ namespace Core {
+             KeySet keys[cMAX];
+         } controls[2];
+ 
++        // The fixed-function GL backend supplies its window and effect-specific targets.
++        static bool supportsScale(uint8 value) {
++        #if defined(FFP) && defined(_GAPI_GL)
++            return value == SCALE_100;
++        #else
++            return value <= SCALE_100;
++        #endif
++        }
++
++        static bool supportsStereo(uint8 value) {
++        #if defined(FFP) && defined(_GAPI_GL)
++            return value == STEREO_OFF || value == STEREO_SBS || value == STEREO_SPLIT;
++        #else
++            return value <= STEREO_VR;
++        #endif
++        }
++
++        void validateDisplayModes() {
++            if (!supportsScale(detail.scale))
++                detail.scale = SCALE_100;
++            if (!supportsStereo(detail.stereo))
++                detail.stereo = STEREO_OFF;
++        }
++
+         // temporary, used only for setting controls
+         uint8 playerIndex;
+         uint8 ctrlIndex;
+@@ -711,18 +736,22 @@ namespace Core {
+     vec4 viewPos;
+     vec4 lightPos[MAX_LIGHTS];
+     vec4 lightColor[MAX_LIGHTS];
++    uint32 muzzleLightMask;
+     vec4 params;
+     vec4 contacts[MAX_CONTACTS];
+ 
+     struct LightStack {
+         vec4 pos[MAX_LIGHTS];
+         vec4 color[MAX_LIGHTS];
++        uint32 muzzleMask;
+     } lightStack[LIGHT_STACK_SIZE];
+     int lightStackCount;
+ 
+     Texture *whiteTex, *whiteCube, *blackTex, *ditherTex, *noiseTex, *perlinTex;
+ 
+     enum Pass { passCompose, passShadow, passAmbient, passSky, passWater, passFilter, passGUI, passMAX } pass;
++    // Result of the most recent fixed-function environment capture.
++    bool environmentCaptureComplete;
+ 
+     GAPI::Texture *defaultTarget;
+     
+@@ -912,6 +941,7 @@ namespace Core {
+ 
+         defaultTarget = NULL;
+ 
++        muzzleLightMask = 0;
+         for (int i = 0; i < MAX_LIGHTS; i++) {
+             lightPos[i]   = vec3(0.0);
+             lightColor[i] = vec4(0, 0, 0, 1);
+@@ -1317,11 +1347,30 @@ namespace Core {
+     #endif
+     }
+ 
+-    void updateLights() {
+-        GAPI::updateLights(lightPos, lightColor, MAX_LIGHTS);
++    void setLight(int slot, const vec4 &position, const vec4 &color, bool muzzle = false) {
++        lightPos[slot] = position;
++        lightColor[slot] = color;
++        const uint32 bit = 1u << slot;
++        muzzleLightMask = (muzzleLightMask & ~bit) | (muzzle ? bit : 0u);
++    }
++
++    void updateLights(uint32 suppressMask = 0) {
++        if (!suppressMask) {
++            GAPI::updateLights(lightPos, lightColor, MAX_LIGHTS);
++            return;
++        }
++
++        vec4 colors[MAX_LIGHTS];
++        memcpy(colors, lightColor, sizeof(colors));
++        for (int i = 0; i < MAX_LIGHTS; ++i) {
++            if (suppressMask & (1u << i))
++                colors[i].w = 1.0f;
++        }
++        GAPI::updateLights(lightPos, colors, MAX_LIGHTS);
+     }
+ 
+     void resetLights() {
++        muzzleLightMask = 0;
+         for (int i = 0; i < MAX_LIGHTS; i++) {
+             lightPos[i]   = vec4(0, 0, 0, 0);
+             lightColor[i] = vec4(0, 0, 0, 1);
+@@ -1333,6 +1382,7 @@ namespace Core {
+         ASSERT(lightStackCount < LIGHT_STACK_SIZE);
+         memcpy(lightStack[lightStackCount].pos,   lightPos,   sizeof(lightPos));
+         memcpy(lightStack[lightStackCount].color, lightColor, sizeof(lightColor));
++        lightStack[lightStackCount].muzzleMask = muzzleLightMask;
+         lightStackCount++;
+     }
+ 
+@@ -1341,6 +1391,7 @@ namespace Core {
+         lightStackCount--;
+         memcpy(lightPos,   lightStack[lightStackCount].pos,   sizeof(lightPos));
+         memcpy(lightColor, lightStack[lightStackCount].color, sizeof(lightColor));
++        muzzleLightMask = lightStack[lightStackCount].muzzleMask;
+         updateLights();
+     }
+ 
+diff --git a/src/enemy.h b/src/enemy.h
+index e19ce6923bc0ec3ea552e615bf26ed97c2fe7e41..3347204b38f0fdb9c4e5b31ac4a2c335781c70be 100644
+--- a/src/enemy.h
++++ b/src/enemy.h
+@@ -3417,9 +3417,11 @@ struct Winston : Enemy {
+             if (!door->isActive()) {
+                 if (timer > WINSTON_FREEZE_TIME) {
+                     flags.unused |= 4;
++                #ifndef FFP
+                     if (!environment) {
+                         bakeEnvironment(environment);
+                     }
++                #endif
+                 } else {
+                     timer += Core::deltaTime;
+                 }
+@@ -3511,6 +3513,10 @@ struct Winston : Enemy {
+             Controller::render(frustum, mesh, type, caustics);
+             if (dtex) dtex->bind(sDiffuse);
+         } else {
++        #if defined(FFP) && defined(_GAPI_GL) && !defined(_GAPI_GLES)
++            const vec4 ice(0.54f, 0.78f, 0.98f, (flags.unused & 4) ? 0.60f : 0.0f);
++            FixedFunctionModelTint tint(ice);
++        #endif
+             Enemy::render(frustum, mesh, type, caustics);
+         }
+     }
+diff --git a/src/environment_reflection.h b/src/environment_reflection.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa265d71eec8d5247792c1e4dbb72c2cc45370ef
+--- /dev/null
++++ b/src/environment_reflection.h
+@@ -0,0 +1,264 @@
++#ifndef H_ENVIRONMENT_REFLECTION
++#define H_ENVIRONMENT_REFLECTION
++
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++
++namespace EnvironmentReflection {
++    // Matches Level::setupCubeCamera and the shader's cube face order.
++    const vec3 forwards[] = {
++        vec3( 1, 0, 0), vec3(-1, 0, 0), vec3(0, 1, 0), vec3(0,-1, 0), vec3(0, 0, 1), vec3( 0, 0,-1)
++    };
++    const vec3 rights[] = {
++        vec3( 0, 0,-1), vec3( 0, 0, 1), vec3(1, 0, 0), vec3(1, 0, 0), vec3(1, 0, 0), vec3(-1, 0, 0)
++    };
++    const vec3 ups[] = {
++        vec3( 0,-1, 0), vec3( 0,-1, 0), vec3(0, 0, 1), vec3(0, 0,-1), vec3(0,-1, 0), vec3( 0,-1, 0)
++    };
++
++    struct RayVertex {
++        vec3 position;
++        vec3 reflection;
++    };
++
++    struct DrawVertex {
++        vec4 position;
++        vec2 texCoord;
++    };
++
++    struct Material {
++        Texture *const *textures;
++        vec3 tint;
++        int subdivisions;
++        bool opaque;
++        Array<DrawVertex> faces[6];
++        Array<RayVertex> rays;
++
++        Material(Texture *const textures[6], const vec3 &tint, int subdivisions, bool opaque = false)
++            : textures(textures), tint(tint), subdivisions(subdivisions), opaque(opaque), rays(0) {}
++    };
++
++    int dominantFace(const vec3 &direction) {
++        const vec3 a = direction.abs();
++        if (a.x >= a.y && a.x >= a.z)
++            return direction.x < 0.0f ? 1 : 0;
++        if (a.y >= a.z)
++            return direction.y < 0.0f ? 3 : 2;
++        return direction.z < 0.0f ? 5 : 4;
++    }
++
++    DrawVertex project(const RayVertex &vertex, int face) {
++        const float q = max(EPS, forwards[face].dot(vertex.reflection));
++        const float s = 0.5f * (q + rights[face].dot(vertex.reflection));
++        const float t = 0.5f * (q + ups[face].dot(vertex.reflection));
++        // Scale all four clip components by 1/Q. NDC stays fixed and ordinary
++        // perspective interpolation uses Q/W, reproducing projective S/Q,T/Q.
++        const float invQ = 1.0f / q;
++        const vec4 clip = Core::mViewProj * vec4(vertex.position, 1.0f);
++        return { clip * vec4(invQ), vec2(s, t) * invQ };
++    }
++
++    int clip(const RayVertex *in, int count, RayVertex *out, const vec3 &plane) {
++        int written = 0;
++        RayVertex previous = in[count - 1];
++        float previousDistance = plane.dot(previous.reflection);
++        for (int i = 0; i < count; ++i) {
++            const RayVertex &current = in[i];
++            const float distance = plane.dot(current.reflection);
++            if ((previousDistance < 0.0f && distance > 0.0f) ||
++                (previousDistance > 0.0f && distance < 0.0f)) {
++                const float fraction = previousDistance / (previousDistance - distance);
++                out[written++] = { previous.position.lerp(current.position, fraction),
++                                   previous.reflection.lerp(current.reflection, fraction) };
++            }
++            if (distance >= 0.0f)
++                out[written++] = current;
++            previous = current;
++            previousDistance = distance;
++        }
++        return written;
++    }
++
++    void append(Array<DrawVertex> *faces, const RayVertex &a, const RayVertex &b, const RayVertex &c) {
++        const int faceA = dominantFace(a.reflection);
++        if (dominantFace(b.reflection) == faceA && dominantFace(c.reflection) == faceA) {
++            faces[faceA].push(project(a, faceA));
++            faces[faceA].push(project(b, faceA));
++            faces[faceA].push(project(c, faceA));
++            return;
++        }
++
++        for (int face = 0; face < COUNT(forwards); ++face) {
++            // Four cone planes partition the triangle where the major cube axis changes.
++            // Shared edges use the same interpolated positions and opposite edge coordinates.
++            RayVertex polygon[2][7] = { { a, b, c } };
++            const vec3 &f = forwards[face];
++            const vec3 planes[] = { f + rights[face], f - rights[face], f + ups[face], f - ups[face] };
++            int count = 3;
++            for (int i = 0; i < COUNT(planes) && count >= 3; ++i)
++                count = clip(polygon[i & 1], count, polygon[(i + 1) & 1], planes[i]);
++
++            if (count < 3)
++                continue;
++            const DrawVertex first = project(polygon[0][0], face);
++            for (int i = 1; i + 1 < count; ++i) {
++                faces[face].push(first);
++                faces[face].push(project(polygon[0][i], face));
++                faces[face].push(project(polygon[0][i + 1], face));
++            }
++        }
++    }
++
++    void subdivide(Array<DrawVertex> *faces, const vec3 positions[3], const vec3 normals[3], int subdivisions) {
++        // The incoming ray's length cancels in the texture's projective divide.
++        ASSERT(subdivisions >= 1 && subdivisions <= 8);
++        RayVertex vertices[9][9];
++        const vec3 positionX = (positions[1] - positions[0]) / float(subdivisions);
++        const vec3 positionY = (positions[2] - positions[0]) / float(subdivisions);
++        const vec3 normalX = (normals[1] - normals[0]) / float(subdivisions);
++        const vec3 normalY = (normals[2] - normals[0]) / float(subdivisions);
++        const vec3 eye = Core::viewPos.xyz();
++        for (int y = 0; y <= subdivisions; ++y) {
++            for (int x = 0; x <= subdivisions - y; ++x) {
++                const vec3 position = positions[0] + positionX * float(x) + positionY * float(y);
++                const vec3 normal = (normals[0] + normalX * float(x) + normalY * float(y)).normal();
++                vertices[y][x] = { position, (position - eye).reflect(normal) };
++            }
++        }
++
++        for (int y = 0; y < subdivisions; ++y) {
++            for (int x = 0; x < subdivisions - y; ++x) {
++                append(faces, vertices[y][x], vertices[y][x + 1], vertices[y + 1][x]);
++                if (x + 1 < subdivisions - y)
++                    append(faces, vertices[y][x + 1], vertices[y + 1][x + 1], vertices[y + 1][x]);
++            }
++        }
++    }
++
++    void addIndexed(Material &material, const Vertex *vertices, const Index *indices, int count) {
++        int first = int(indices[0]), last = first;
++        for (int i = 1; i < count; ++i) {
++            first = min(first, int(indices[i]));
++            last = max(last, int(indices[i]));
++        }
++
++        material.rays.resize(last - first + 1);
++        const vec3 eye = Core::viewPos.xyz();
++        const mat4 &model = Core::mModel;
++        for (int i = first; i <= last; ++i) {
++            const Vertex &v = vertices[i];
++            const vec3 position = model * vec3(v.coord.x, v.coord.y, v.coord.z);
++            const vec3 normal = (model * vec4(vec3(v.normal.x, v.normal.y, v.normal.z), 0.0f)).xyz().normal();
++            material.rays[i - first] = { position, (position - eye).reflect(normal) };
++        }
++
++        for (int i = 0; i < count; i += 3)
++            append(material.faces, material.rays[int(indices[i]) - first],
++                   material.rays[int(indices[i + 1]) - first], material.rays[int(indices[i + 2]) - first]);
++    }
++
++    void add(const GAPI::Mesh &mesh, const MeshRange &range, Material &material) {
++        if (!range.iCount)
++            return;
++        const Vertex *vertices = mesh.vBuffer + range.vStart;
++        const Index *indices = mesh.iBuffer + range.iStart;
++        if (material.subdivisions == 1) {
++            addIndexed(material, vertices, indices, range.iCount);
++            return;
++        }
++
++        for (int i = 0; i < range.iCount; i += 3) {
++            vec3 positions[3], normals[3];
++            for (int j = 0; j < 3; ++j) {
++                const Vertex &v = vertices[indices[i + j]];
++                positions[j] = Core::mModel * vec3(v.coord.x, v.coord.y, v.coord.z);
++                normals[j] = (Core::mModel * vec4(vec3(v.normal.x, v.normal.y, v.normal.z), 0.0f)).xyz();
++            }
++            // A triangle with one normal has a linear reflected ray everywhere.
++            const bool flat = normals[0] == normals[1] && normals[0] == normals[2];
++            const int subdivisions = material.opaque && flat ? 1 : material.subdivisions;
++            subdivide(material.faces, positions, normals, subdivisions);
++        }
++    }
++
++    void draw(const Material &material) {
++        bool hasGeometry = false;
++        for (int face = 0; face < COUNT(material.faces); ++face)
++            hasGeometry |= material.faces[face].length != 0;
++        if (!hasGeometry)
++            return;
++
++        Core::validateRenderState();
++        GLbitfield mask = GL_TEXTURE_BIT | GL_LIGHTING_BIT | GL_FOG_BIT | GL_TRANSFORM_BIT;
++        if (material.opaque)
++            mask |= GL_COLOR_BUFFER_BIT;
++        glPushAttrib(mask);
++        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
++        glDisable(GL_LIGHTING);
++        glDisable(GL_FOG);
++        if (material.opaque)
++            glDisable(GL_ALPHA_TEST);
++        glActiveTexture(GL_TEXTURE1);
++        glDisable(GL_TEXTURE_2D);
++        glActiveTexture(GL_TEXTURE0);
++        glEnable(GL_TEXTURE_2D);
++        glDisable(GL_TEXTURE_GEN_S);
++        glDisable(GL_TEXTURE_GEN_T);
++        glDisable(GL_TEXTURE_GEN_R);
++        glDisable(GL_TEXTURE_GEN_Q);
++        glClientActiveTexture(GL_TEXTURE0);
++        glEnableClientState(GL_VERTEX_ARRAY);
++        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
++        glDisableClientState(GL_COLOR_ARRAY);
++        glDisableClientState(GL_NORMAL_ARRAY);
++
++        const vec4 tint(material.tint * 0.25f, 1.0f);
++        glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, &tint.x);
++        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_CONSTANT);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, 4);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, material.opaque ? GL_CONSTANT : GL_TEXTURE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
++        glTexEnvi(GL_TEXTURE_ENV, GL_ALPHA_SCALE, 1);
++
++        glMatrixMode(GL_TEXTURE);
++        glPushMatrix();
++        glLoadIdentity();
++        glMatrixMode(GL_PROJECTION);
++        glPushMatrix();
++        glLoadIdentity();
++        glMatrixMode(GL_MODELVIEW);
++        glPushMatrix();
++        glLoadIdentity();
++        // Submit at most one draw per face for all reflected joints in this pass.
++        for (int face = 0; face < COUNT(material.faces); ++face) {
++            const Array<DrawVertex> &vertices = material.faces[face];
++            if (!vertices.length)
++                continue;
++
++            // Keep Core::active.textures intact. GL_TEXTURE_BIT restores the backing binding.
++            glBindTexture(GL_TEXTURE_2D, material.textures[face]->ID);
++            const DrawVertex &first = vertices.items[0];
++            glVertexPointer(4, GL_FLOAT, sizeof(first), &first.position.x);
++            glTexCoordPointer(2, GL_FLOAT, sizeof(first), &first.texCoord.x);
++            glDrawArrays(GL_TRIANGLES, 0, vertices.length);
++            Core::stats.dips++;
++            Core::stats.tris += vertices.length / 3;
++        }
++
++        glPopMatrix();
++        glMatrixMode(GL_PROJECTION);
++        glPopMatrix();
++        glMatrixMode(GL_TEXTURE);
++        glPopMatrix();
++        glPopClientAttrib();
++        glPopAttrib();
++    }
++}
++
++#endif
++#endif
+diff --git a/src/ffp_model_lighting.h b/src/ffp_model_lighting.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..533a709b112106d82ae7c89637eac0147ff6d25b
+--- /dev/null
++++ b/src/ffp_model_lighting.h
+@@ -0,0 +1,131 @@
++#ifndef H_FFP_MODEL_LIGHTING
++#define H_FFP_MODEL_LIGHTING
++
++#if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++#include <map>
++#include <vector>
++
++namespace FFPModelLighting {
++    // Desktop fixed-function normals consume only XYZ. Negative W identifies an
++    // authored shade here, leaving the ordinary triangle/quad values intact.
++    enum { ShadeMax = 8191, NeutralShade = 4096 };
++
++    struct Range {
++        MeshRange meshRange;
++        std::vector<Index> indices;
++        std::map<int, std::vector<ubyte4> > colors;
++        int vertexCount = 0;
++        bool allBaked = false;
++        bool checked = false;
++
++        void prepare(const GAPI::Mesh &mesh, const MeshRange &source) {
++            int first, last;
++            FFPWorldLighting::referencedVertices(mesh, source, first, last);
++            meshRange = source;
++            meshRange.vStart += first;
++            meshRange.aIndex = -1;
++            vertexCount = last - first + 1;
++            indices.resize(source.iCount);
++            const Index *src = mesh.iBuffer + source.iStart;
++            for (int i = 0; i < source.iCount; ++i)
++                indices[i] = Index(src[i] - first);
++
++            const Vertex *vertices = mesh.vBuffer + meshRange.vStart;
++            allBaked = true;
++            for (int i = 0; i < vertexCount; ++i)
++                allBaked &= vertices[i].normal.w < 0;
++            checked = true;
++        }
++    };
++
++    struct Cache {
++        std::map<int, Range> ranges;
++        std::vector<ubyte4> dynamicColors;
++
++        static int shade(const Vertex &vertex, int instanceShade, bool baked) {
++            const int meshShade = baked ? -1 - vertex.normal.w : NeutralShade;
++            return clamp(meshShade + instanceShade - NeutralShade, 0, int(ShadeMax));
++        }
++
++        static ubyte4 color(const Vertex &vertex, int value, const vec3 *tint) {
++            const int brightness = ShadeMax - value;
++            ubyte4 result(brightness * vertex.color.x / ShadeMax,
++                          brightness * vertex.color.y / ShadeMax,
++                          brightness * vertex.color.z / ShadeMax, vertex.light.w);
++            if (tint) {
++                result.x = uint8(result.x * tint->x + 0.5f);
++                result.y = uint8(result.y * tint->y + 0.5f);
++                result.z = uint8(result.z * tint->z + 0.5f);
++            }
++            return result;
++        }
++
++        static uint32 pointLights() {
++            uint32 mask = 0;
++            for (int slot = 0; slot < MAX_LIGHTS; ++slot)
++                if (Core::lightColor[slot].w != 1.0f)
++                    mask |= 1u << slot;
++            return mask;
++        }
++
++        static ubyte4 dynamicColor(const Vertex &vertex, int value, const vec3 *tint, uint32 lights) {
++            const vec3 world = Core::mModel * vec3(vertex.coord.x, vertex.coord.y, vertex.coord.z);
++            const vec3 rawNormal = vec3(vertex.normal.x, vertex.normal.y, vertex.normal.z) * (1.0f / 32767.0f);
++            const vec3 normal = (Core::mModel * vec4(rawNormal, 0.0f)).xyz();
++            vec3 light(0.0f);
++            for (int slot = 0; slot < MAX_LIGHTS; ++slot) {
++                if (lights & (1u << slot)) {
++                    const vec4 &source = Core::lightColor[slot];
++                    const vec3 direction = Core::lightPos[slot].xyz() - world;
++                    light += source.xyz() * FFPWorldLighting::pointWeight(direction, normal, source.w, false);
++                }
++            }
++            const ubyte4 base = color(vertex, value, NULL);
++            vec3 rgb = vec3(base.x, base.y, base.z) + vec3(vertex.color.x, vertex.color.y, vertex.color.z) * light;
++            if (tint)
++                rgb *= *tint;
++            return ubyte4(uint8(clamp(rgb.x, 0.0f, 255.0f) + 0.5f),
++                          uint8(clamp(rgb.y, 0.0f, 255.0f) + 0.5f),
++                          uint8(clamp(rgb.z, 0.0f, 255.0f) + 0.5f), vertex.light.w);
++        }
++
++        bool draw(GAPI::Mesh &mesh, const MeshRange &range, int instanceShade, bool pickup, const vec3 *tint) {
++            if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
++                return false;
++
++            const uint32 lights = pointLights();
++            Range &packed = ranges[range.iStart];
++            if (!packed.checked)
++                packed.prepare(mesh, range);
++            if (!packed.allBaked && (!pickup || lights))
++                return false;
++
++            const Vertex *vertices = mesh.vBuffer + packed.meshRange.vStart;
++            if (lights) {
++                dynamicColors.resize(packed.vertexCount);
++                for (int i = 0; i < packed.vertexCount; ++i)
++                    dynamicColors[i] = dynamicColor(vertices[i], shade(vertices[i], instanceShade, true), tint, lights);
++
++                glPushAttrib(GL_LIGHTING_BIT);
++                glDisable(GL_LIGHTING);
++                FFPWorldLighting::drawColors(mesh, packed.meshRange, dynamicColors.data(), packed.indices.data());
++                glPopAttrib();
++                return true;
++            }
++
++            const int key = instanceShade + (tint ? ShadeMax + 1 : 0);
++            std::vector<ubyte4> &colors = packed.colors[key];
++            if (colors.empty()) {
++                colors.resize(packed.vertexCount);
++                for (int i = 0; i < packed.vertexCount; ++i) {
++                    const int value = shade(vertices[i], instanceShade, packed.allBaked);
++                    colors[i] = color(vertices[i], value, tint);
++                }
++            }
++            FFPWorldLighting::drawColors(mesh, packed.meshRange, colors.data(), packed.indices.data());
++            return true;
++        }
++    };
++}
++#endif
++#endif
+diff --git a/src/ffp_model_tint.h b/src/ffp_model_tint.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..14074e22234930e8b49e0859a130234d561abcc6
+--- /dev/null
++++ b/src/ffp_model_tint.h
+@@ -0,0 +1,60 @@
++#ifndef H_FFP_MODEL_TINT
++#define H_FFP_MODEL_TINT
++
++#if defined(FFP) && defined(_GAPI_GL) && !defined(_GAPI_GLES)
++struct FixedFunctionModelTint {
++    GAPI::Texture *diffuse;
++    bool active;
++
++    explicit FixedFunctionModelTint(const vec4 &tint) : diffuse(NULL), active(false) {
++        if (tint.w <= 0.0f || Core::pass != Core::passCompose)
++            return;
++
++        const char *version = (const char*)glGetString(GL_VERSION);
++        int major = 0, minor = 0;
++        if (version)
++            sscanf(version, "%d.%d", &major, &minor);
++        const bool coreCombine = major > 1 || (major == 1 && minor >= 3);
++        if (!coreCombine && !GAPI::extSupport("GL_ARB_texture_env_combine") &&
++                !GAPI::extSupport("GL_EXT_texture_env_combine"))
++            return;
++
++        diffuse = Core::active.textures[sDiffuse];
++        active = true;
++        glPushAttrib(GL_TEXTURE_BIT);
++        if (coreCombine) {
++            glActiveTexture(GL_TEXTURE1);
++            glDisable(GL_TEXTURE_2D);
++            glActiveTexture(GL_TEXTURE0);
++        }
++        glEnable(GL_TEXTURE_2D);
++
++        // Blend a constant hue with the ordinary mesh texture, preserving its alpha.
++        glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, &tint.x);
++        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_INTERPOLATE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_CONSTANT);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_TEXTURE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE2_RGB, GL_CONSTANT);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND2_RGB, GL_SRC_ALPHA);
++        glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, 1);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_MODULATE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_TEXTURE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_ALPHA, GL_PRIMARY_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_ALPHA, GL_SRC_ALPHA);
++        glTexEnvi(GL_TEXTURE_ENV, GL_ALPHA_SCALE, 1);
++    }
++
++    ~FixedFunctionModelTint() {
++        if (active) {
++            glPopAttrib();
++            Core::active.textures[sDiffuse] = diffuse;
++        }
++    }
++};
++#endif
++
++#endif
+diff --git a/src/ffp_world_lighting.h b/src/ffp_world_lighting.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..49b15991cf8dafecdffd3abf501631c87f7e215a
+--- /dev/null
++++ b/src/ffp_world_lighting.h
+@@ -0,0 +1,231 @@
++#ifndef H_FFP_WORLD_LIGHTING
++#define H_FFP_WORLD_LIGHTING
++
++#if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++
++namespace FFPWorldLighting {
++    // The shader's attenuation uses one world-space radius and reaches zero at its edge.
++    float pointWeight(const vec3 &direction, const vec3 &normal, float inverseRadius, bool finiteRadius) {
++        const float distanceSquared = direction.length2();
++        const float radial = distanceSquared * inverseRadius * inverseRadius;
++        if (distanceSquared <= 0.0f || (finiteRadius && radial >= 1.0f))
++            return 0.0f;
++        const float cosine = normal.dot(direction);
++        if (cosine <= 0.0f)
++            return 0.0f;
++        const float attenuation = finiteRadius ? 1.0f - radial : 1.0f / (1.0f + radial);
++        return cosine * attenuation / sqrtf(distanceSquared);
++    }
++
++    uint32 roomMask(const TR::Room &room, uint32 muzzleMask) {
++        if (!muzzleMask)
++            return 0;
++        const vec3 roomMin(float(room.info.x), float(room.info.yTop), float(room.info.z));
++        const vec3 roomMax(roomMin.x + 1024.0f * room.xSectors, float(room.info.yBottom),
++                           roomMin.z + 1024.0f * room.zSectors);
++        uint32 mask = 0;
++        for (int i = 1; i < MAX_LIGHTS; ++i) {
++            const uint32 bit = 1u << i;
++            const float inverseRadius = Core::lightColor[i].w;
++            if (!(muzzleMask & bit) || inverseRadius <= 0.0f || inverseRadius == 1.0f)
++                continue;
++            const vec3 origin = Core::lightPos[i].xyz();
++            const vec3 closest(clamp(origin.x, roomMin.x, roomMax.x),
++                               clamp(origin.y, roomMin.y, roomMax.y),
++                               clamp(origin.z, roomMin.z, roomMax.z));
++            if ((origin - closest).length2() * inverseRadius * inverseRadius < 1.0f)
++                mask |= bit;
++        }
++        return mask;
++    }
++
++    struct CausticsWave {
++        enum { samples = 128 };
++        float table[samples];
++
++        CausticsWave() {
++            for (int i = 0; i < samples; ++i)
++                table[i] = 0.5f + 0.75f * sinf(float(i) * (PI / samples));
++        }
++    };
++
++    float caustics(const vec3 &position, float time) {
++        // VERT_CAUSTICS in compose.glsl uses abs(sin) with period PI. World-space
++        // phase makes shared vertices agree across room boundaries and camera views.
++        static const CausticsWave wave;
++        const float phase = ((position.x + position.y + position.z) / 1024.0f + time)
++                            * (CausticsWave::samples / PI);
++        const float whole = floorf(phase);
++        const int index = int(whole) & (CausticsWave::samples - 1);
++        const float a = wave.table[index];
++        const float b = wave.table[(index + 1) & (CausticsWave::samples - 1)];
++        return a + (b - a) * (phase - whole);
++    }
++
++    ubyte4 tintColor(const ubyte4 &base, const vec3 &tint) {
++        return ubyte4(uint8(base.x * tint.x + 0.5f), uint8(base.y * tint.y + 0.5f),
++                      uint8(base.z * tint.z + 0.5f), base.w);
++    }
++
++    Color32 tintSprite(Color32 base, const vec3 &tint) {
++        const ubyte4 tinted = tintColor(ubyte4(base.r, base.g, base.b, base.a), tint);
++        return Color32(tinted.x, tinted.y, tinted.z, tinted.w);
++    }
++
++    ubyte4 spriteColor(Color32 base, const vec3 &position, uint32 receiverMask,
++                       const TR::Room::DynLight *roomFlash, const vec3 *waterTint) {
++        // Billboards face the camera in the shader renderer. Keep the fixed-function
++        // normals zero and add the same light to the existing premultiplied colors.
++        const vec3 normal = (Core::viewPos.xyz() - position).normal();
++        vec3 muzzle(0.0f);
++        for (int i = 1; i < MAX_LIGHTS; ++i) {
++            if (!(receiverMask & (1u << i)))
++                continue;
++            const vec4 &light = Core::lightColor[i];
++            muzzle += light.xyz() * pointWeight(Core::lightPos[i].xyz() - position, normal, light.w, true);
++        }
++
++        if (roomFlash)
++            muzzle += roomFlash->color.xyz() * pointWeight(roomFlash->pos.xyz() - position, normal,
++                                                          roomFlash->color.w, true);
++
++        const float opacity = float(base.a);
++        vec3 rgb = vec3(base.r, base.g, base.b) + muzzle * opacity;
++        if (waterTint)
++            rgb *= *waterTint;
++        return ubyte4(uint8(clamp(rgb.x, 0.0f, opacity) + 0.5f),
++                      uint8(clamp(rgb.y, 0.0f, opacity) + 0.5f),
++                      uint8(clamp(rgb.z, 0.0f, opacity) + 0.5f), base.a);
++    }
++
++    ubyte4 color(const Vertex &v, const vec3 &position, uint32 muzzleMask, uint32 receiverMask,
++                 float ambient, const vec3 *waterTint, bool &lit, bool waterCaustics = true) {
++        // The fixed-function room color already includes the baked light, and the vertex
++        // albedo for untextured static props. Only the transient contribution is added.
++        const vec3 baked(v.light.x, v.light.y, v.light.z);
++        const vec3 albedo(v.color.x / 255.0f, v.color.y / 255.0f, v.color.z / 255.0f);
++        const vec3 baselineNormal = vec3(v.normal.x, v.normal.y, v.normal.z) * (1.0f / 32767.0f);
++        const vec3 normal = baselineNormal.normal();
++        vec3 ordinary(0.0f), muzzle(0.0f);
++        bool hasOrdinaryLight = false;
++        for (int i = 1; i < MAX_LIGHTS; ++i) {
++            const vec4 &light = Core::lightColor[i];
++            if (light.w == 1.0f)
++                continue;
++            const uint32 bit = 1u << i;
++            const vec3 direction = Core::lightPos[i].xyz() - position;
++            if (muzzleMask & bit) {
++                if (receiverMask & bit)
++                    muzzle += light.xyz() * pointWeight(direction, normal, light.w, true);
++            } else {
++                hasOrdinaryLight = true;
++                ordinary += light.xyz() * pointWeight(direction, baselineNormal, light.w, false);
++            }
++        }
++        lit |= muzzle != 0.0f;
++        const float bakedScale = hasOrdinaryLight ? ambient : 1.0f;
++        const float causticScale = waterTint && waterCaustics ? caustics(position, Core::params.x) : 1.0f;
++        vec3 rgb = baked * (ordinary + bakedScale * causticScale) + albedo * muzzle * 255.0f;
++        if (waterTint)
++            rgb *= *waterTint;
++        return ubyte4(uint8(clamp(rgb.x, 0.0f, 255.0f) + 0.5f),
++                      uint8(clamp(rgb.y, 0.0f, 255.0f) + 0.5f),
++                      uint8(clamp(rgb.z, 0.0f, 255.0f) + 0.5f), v.light.w);
++    }
++
++    void referencedVertices(const GAPI::Mesh &mesh, const MeshRange &range, int &first, int &last) {
++        const Index *indices = mesh.iBuffer + range.iStart;
++        first = last = int(indices[0]);
++        for (int i = 1; i < range.iCount; ++i) {
++            first = min(first, int(indices[i]));
++            last = max(last, int(indices[i]));
++        }
++    }
++
++    void drawColors(GAPI::Mesh &mesh, const MeshRange &range, const ubyte4 *colors, const Index *indices = NULL) {
++        Core::validateRenderState();
++        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
++        mesh.bind(range);
++        glEnableClientState(GL_COLOR_ARRAY);
++        glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(ubyte4), colors);
++        GAPI::DIP(&mesh, range, indices);
++        Core::stats.dips++;
++        Core::stats.tris += range.iCount / 3;
++        glPopClientAttrib();
++    }
++
++    bool draw(GAPI::Mesh &mesh, const MeshRange &range, uint32 muzzleMask,
++              uint32 receiverMask, Array<ubyte4> &colors, const vec3 *waterTint = NULL, bool waterCaustics = true) {
++        if ((!receiverMask && !waterTint) || !mesh.iBuffer || !mesh.vBuffer || !range.iCount)
++            return false;
++
++        int first, last;
++        referencedVertices(mesh, range, first, last);
++        colors.resize(last + 1);
++        const Vertex *vertices = mesh.vBuffer + range.vStart;
++        bool lit = waterTint && waterCaustics;
++        if (lit || receiverMask) {
++            const vec3 offset = Core::mModel.getPos();
++            const float ambient = Core::active.material.y;
++            for (int i = first; i <= last; ++i) {
++                const Vertex &v = vertices[i];
++                const vec3 position = offset + vec3(v.coord.x, v.coord.y, v.coord.z);
++                colors[i] = color(v, position, muzzleMask, receiverMask, ambient, waterTint, lit, waterCaustics);
++            }
++        }
++        if (!lit) {
++            if (!waterTint)
++                return false;
++            // Dry geometry gets the tint without a wet-room caustic or light calculation.
++            for (int i = first; i <= last; ++i)
++                colors[i] = tintColor(vertices[i].light, *waterTint);
++            drawColors(mesh, range, colors.items);
++            return true;
++        }
++
++        glPushAttrib(GL_LIGHTING_BIT);
++        glDisable(GL_LIGHTING);
++        drawColors(mesh, range, colors.items);
++        glPopAttrib();
++        return true;
++    }
++
++    bool modelVertexUnderwater(TR::Level &level, int16 roomIndex, const vec3 &worldPos) {
++        // Floor Y to preserve comparisons with integer portal heights.
++        level.getSector(roomIndex, vec3(worldPos.x, floorf(worldPos.y), worldPos.z));
++        return level.rooms[roomIndex].flags.water;
++    }
++
++    bool drawModelTint(GAPI::Mesh &mesh, const MeshRange &range, Array<ubyte4> &colors,
++                       const vec3 &tint, TR::Level &level, int16 waterRoom) {
++        if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
++            return false;
++
++        int first, last;
++        referencedVertices(mesh, range, first, last);
++        colors.resize(last + 1);
++        const Vertex *vertices = mesh.vBuffer + range.vStart;
++        bool tinted = false;
++        for (int i = first; i <= last; ++i) {
++            const Vertex &vertex = vertices[i];
++            const ubyte4 &base = vertex.light;
++            // Resolve TR1 Lara's posed vertices through local air/water portals. The
++            // existing vertex color interpolation blends the tint on crossing faces.
++            const short4 &coord = vertex.coord;
++            if (waterRoom != TR::NO_ROOM &&
++                !modelVertexUnderwater(level, waterRoom, Core::mModel * vec3(coord.x, coord.y, coord.z))) {
++                colors[i] = base;
++                continue;
++            }
++            tinted = true;
++            colors[i] = tintColor(base, tint);
++        }
++        if (!tinted)
++            return false;
++        drawColors(mesh, range, colors.items);
++        return true;
++    }
++}
++
++#endif
++#endif
+diff --git a/src/format.h b/src/format.h
+index 70ab2c06a4b70e1fa7488b06df6879fb7f3f786b..bd9639e710bbbf24974c6908434b0500738a686e 100644
+--- a/src/format.h
++++ b/src/format.h
+@@ -1466,6 +1466,7 @@ namespace TR {
+         SND_EMPTY           = 48,
+         SND_HIT_UNDERWATER  = 50,
+         
++        SND_BAT_FLIGHT      = 59,
+         SND_UNDERWATER      = 60,
+ 
+         SND_BOULDER         = 70,
+@@ -1474,6 +1475,7 @@ namespace TR {
+ 
+         SND_HIT_LION        = 85,
+ 
++        SND_RAT_RUN         = 94,
+         SND_HIT_RAT         = 95,
+         
+         SND_LIGHTNING       = 98,
+@@ -1837,6 +1839,7 @@ namespace TR {
+             int32 id;
+             vec4  pos;
+             vec4  color;
++            bool  muzzle;
+         } dynLights[2]; // 1 is reserved for main light
+         
+         int32 dynLightsCount;
+@@ -1916,7 +1919,7 @@ namespace TR {
+             return sectors + sx * zSectors + sz;
+         }
+ 
+-        void addDynLight(int32 id, const vec4 &pos, const vec4 &color, bool priority = false) {
++        void addDynLight(int32 id, const vec4 &pos, const vec4 &color, bool priority = false, bool muzzle = false) {
+             DynLight *light = NULL;
+             for (int i = 0; i < dynLightsCount; i++)
+                 if (dynLights[i].id == id) {
+@@ -1937,6 +1940,7 @@ namespace TR {
+             light->id    = id;
+             light->pos   = pos;
+             light->color = color;
++            light->muzzle = muzzle;
+ 
+             if (priority && dynLights[0].id != id)
+                 swap(dynLights[0], dynLights[1]);
+@@ -2074,7 +2078,10 @@ namespace TR {
+         Vertex      *vertices;
+         Face        *faces;
+ 
+-        Mesh() : vertices(0), faces(0) {}
++        // In PC model streams a negative normal count supplies one shade per vertex.
++        bool hasBakedVertexShades;
++
++        Mesh() : vertices(0), faces(0), hasBakedVertexShades(false) {}
+         ~Mesh() {
+             delete[] vertices;
+             delete[] faces;
+@@ -5778,6 +5785,7 @@ namespace TR {
+                     }
+                     int16 nCount;
+                     stream.read(nCount);
++                    mesh.hasBakedVertexShades = nCount < 0;
+                     ASSERT(mesh.vCount == abs(nCount));
+                     for (int i = 0; i < mesh.vCount; i++) {
+                         short4 &c = mesh.vertices[i].coord;
+diff --git a/src/game.h b/src/game.h
+index cfbf9eef3eeacbfd5872c37af420ecf2f98a63c4..8b23d0bec902cc40fb73d8cf9551d2e1e25d4582 100644
+--- a/src/game.h
++++ b/src/game.h
+@@ -104,6 +104,7 @@ void loadSettings(Stream *stream, void *userData) {
+         delete stream;
+     }
+ 
++    Core::settings.validateDisplayModes();
+     if (Core::settings.detail.stereo == Core::Settings::STEREO_VR) {
+         osToggleVR(true);
+     }
+diff --git a/src/gapi/gl.h b/src/gapi/gl.h
+index fb9aa0ade008a4314bfc336400bae9fe5a0d76d5..a079827700a8aef4aa4ac582aa07d065c42ed5fd 100644
+--- a/src/gapi/gl.h
++++ b/src/gapi/gl.h
+@@ -844,11 +844,19 @@ namespace GAPI {
+ 
+         Texture(int width, int height, int depth, uint32 opt) : ID(0), width(width), height(height), depth(depth), origWidth(width), origHeight(height), origDepth(depth), fmt(FMT_RGBA), opt(opt) {}
+ 
++        bool canGenerateMipMap() const {
++        #ifdef FFP
++            if (opt & (OPT_TARGET | OPT_CUBEMAP | OPT_VOLUME))
++                return false;
++        #endif
++            return glGenerateMipmap && !(opt & OPT_PROXY);
++        }
++
+         void init(void *data) {
+             ASSERT((opt & OPT_PROXY) == 0);
+ 
+             bool filter   = (opt & OPT_NEAREST) == 0;
+-            bool mipmaps  = (opt & OPT_MIPMAPS) != 0 && glGenerateMipmap; // Pinedra: a GL 1.x driver has none to make them
++            bool mipmaps  = (opt & OPT_MIPMAPS) != 0 && canGenerateMipMap();
+             bool isCube   = (opt & OPT_CUBEMAP) != 0;
+             bool isVolume = (opt & OPT_VOLUME)  != 0;
+             bool isShadow = fmt == FMT_SHADOW;
+@@ -946,10 +954,11 @@ namespace GAPI {
+         }
+ 
+         void generateMipMap() {
++            if (!canGenerateMipMap())
++                return;
++
+             bind(0);
+-            if (glGenerateMipmap) {
+-                glGenerateMipmap(target);
+-            }
++            glGenerateMipmap(target);
+             if ((opt & (OPT_VOLUME | OPT_CUBEMAP | OPT_NEAREST)) == 0 && (Core::support.maxAniso > 0)) {
+                 glTexParameteri(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, min(int(Core::support.maxAniso), 8));
+                 if (Core::support.texMaxLevel) {
+@@ -998,7 +1007,7 @@ namespace GAPI {
+ 
+         void setFilterQuality(int value) {
+             bool filter  = (opt & OPT_NEAREST) == 0 && (value > Core::Settings::LOW);
+-            bool mipmaps = (opt & OPT_MIPMAPS) != 0 && glGenerateMipmap;
++            bool mipmaps = (opt & OPT_MIPMAPS) != 0 && canGenerateMipMap();
+ 
+             Core::active.textures[0] = NULL;
+             bind(0);
+@@ -1189,6 +1198,147 @@ namespace GAPI {
+         return false;
+     }
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL)
++    struct CaptureFramebufferAPI {
++        PFNGLGENFRAMEBUFFERSPROC genFramebuffer;
++        PFNGLDELETEFRAMEBUFFERSPROC deleteFramebuffer;
++        PFNGLBINDFRAMEBUFFERPROC bindFramebuffer;
++        PFNGLFRAMEBUFFERTEXTURE2DPROC attachColor;
++        PFNGLCHECKFRAMEBUFFERSTATUSPROC status;
++        PFNGLGENRENDERBUFFERSPROC genRenderbuffer;
++        PFNGLDELETERENDERBUFFERSPROC deleteRenderbuffer;
++        PFNGLBINDRENDERBUFFERPROC bindRenderbuffer;
++        PFNGLRENDERBUFFERSTORAGEPROC renderbufferStorage;
++        PFNGLFRAMEBUFFERRENDERBUFFERPROC attachRenderbuffer;
++
++        bool load(bool ext) {
++        #define LOAD_CAPTURE_GL(member, name) member = (decltype(member))GetProc(ext ? #name "EXT" : #name)
++            LOAD_CAPTURE_GL(genFramebuffer, glGenFramebuffers);
++            LOAD_CAPTURE_GL(deleteFramebuffer, glDeleteFramebuffers);
++            LOAD_CAPTURE_GL(bindFramebuffer, glBindFramebuffer);
++            LOAD_CAPTURE_GL(attachColor, glFramebufferTexture2D);
++            LOAD_CAPTURE_GL(status, glCheckFramebufferStatus);
++            LOAD_CAPTURE_GL(genRenderbuffer, glGenRenderbuffers);
++            LOAD_CAPTURE_GL(deleteRenderbuffer, glDeleteRenderbuffers);
++            LOAD_CAPTURE_GL(bindRenderbuffer, glBindRenderbuffer);
++            LOAD_CAPTURE_GL(renderbufferStorage, glRenderbufferStorage);
++            LOAD_CAPTURE_GL(attachRenderbuffer, glFramebufferRenderbuffer);
++        #undef LOAD_CAPTURE_GL
++
++            return genFramebuffer && deleteFramebuffer && bindFramebuffer && attachColor &&
++                status && genRenderbuffer && deleteRenderbuffer && bindRenderbuffer &&
++                renderbufferStorage && attachRenderbuffer;
++        }
++    } captureFramebuffer;
++
++    GLuint environmentFBO, environmentDepth;
++    int environmentDepthWidth, environmentDepthHeight;
++    GLenum environmentBindTarget;
++
++    struct FramebufferCaptureState {
++        GLint framebuffer, readFramebuffer, renderbuffer;
++        int cullMode, blendMode;
++        bool depthWrite;
++    };
++
++    void deinitEnvironmentCapture() {
++        if (environmentFBO)
++            captureFramebuffer.deleteFramebuffer(1, &environmentFBO);
++        if (environmentDepth)
++            captureFramebuffer.deleteRenderbuffer(1, &environmentDepth);
++        environmentFBO = environmentDepth = 0;
++        environmentDepthWidth = environmentDepthHeight = 0;
++        Core::support.environmentCapture = false;
++    }
++
++    void initEnvironmentCapture() {
++        const char *version = (const char*)glGetString(GL_VERSION);
++        int major = 0;
++        if (version)
++            sscanf(version, "%d", &major);
++        const bool coreFBO = major >= 3 || extSupport("GL_ARB_framebuffer_object");
++        if (coreFBO && captureFramebuffer.load(false)) {
++            environmentBindTarget = GL_DRAW_FRAMEBUFFER;
++        } else if (extSupport("GL_EXT_framebuffer_object") && captureFramebuffer.load(true)) {
++            environmentBindTarget = extSupport("GL_EXT_framebuffer_blit") ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER;
++        } else {
++            return;
++        }
++
++        captureFramebuffer.genFramebuffer(1, &environmentFBO);
++        captureFramebuffer.genRenderbuffer(1, &environmentDepth);
++        if (!environmentFBO || !environmentDepth) {
++            deinitEnvironmentCapture();
++            return;
++        }
++        Core::support.environmentCapture = true;
++    }
++
++    void beginFramebufferCapture(FramebufferCaptureState &state) {
++        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &state.framebuffer);
++        if (environmentBindTarget == GL_DRAW_FRAMEBUFFER)
++            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &state.readFramebuffer);
++        glGetIntegerv(GL_RENDERBUFFER_BINDING, &state.renderbuffer);
++        state.depthWrite = depthWrite;
++        state.cullMode = cullMode;
++        state.blendMode = blendMode;
++
++        glPushAttrib(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_FOG_BIT | GL_LIGHTING_BIT |
++                     GL_POLYGON_BIT | GL_SCISSOR_BIT | GL_TEXTURE_BIT |
++                     GL_TRANSFORM_BIT | GL_VIEWPORT_BIT);
++        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
++        glMatrixMode(GL_PROJECTION);
++        glPushMatrix();
++        glMatrixMode(GL_MODELVIEW);
++        glPushMatrix();
++
++        captureFramebuffer.bindFramebuffer(environmentBindTarget, environmentFBO);
++        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
++    }
++
++    bool bindCaptureTarget(const Texture *target) {
++        if (!target || target->target != GL_TEXTURE_2D || !target->ID)
++            return false;
++
++        const bool depthSizeChanged = environmentDepthWidth != target->width ||
++                                      environmentDepthHeight != target->height;
++        if (depthSizeChanged) {
++            captureFramebuffer.bindRenderbuffer(GL_RENDERBUFFER, environmentDepth);
++            captureFramebuffer.renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, target->width, target->height);
++            captureFramebuffer.attachRenderbuffer(environmentBindTarget, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, environmentDepth);
++        }
++
++        captureFramebuffer.attachColor(environmentBindTarget, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target->ID, 0);
++        const GLenum status = captureFramebuffer.status(environmentBindTarget);
++        if (status != GL_FRAMEBUFFER_COMPLETE) {
++            LOG("OpenLara environment capture framebuffer: 0x%04X\n", (int)status);
++            return false;
++        }
++        environmentDepthWidth = target->width;
++        environmentDepthHeight = target->height;
++        return true;
++    }
++
++    void endFramebufferCapture(const FramebufferCaptureState &state) {
++        // Finish the final face and release the FBO's reference to its texture.
++        captureFramebuffer.attachColor(environmentBindTarget, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
++        captureFramebuffer.bindFramebuffer(environmentBindTarget, state.framebuffer);
++        if (environmentBindTarget == GL_DRAW_FRAMEBUFFER)
++            captureFramebuffer.bindFramebuffer(GL_READ_FRAMEBUFFER, state.readFramebuffer);
++        captureFramebuffer.bindRenderbuffer(GL_RENDERBUFFER, state.renderbuffer);
++
++        glMatrixMode(GL_MODELVIEW);
++        glPopMatrix();
++        glMatrixMode(GL_PROJECTION);
++        glPopMatrix();
++        glPopClientAttrib();
++        glPopAttrib();
++        depthWrite = state.depthWrite;
++        cullMode = state.cullMode;
++        blendMode = state.blendMode;
++    }
++#endif
++
+     void init() {
+ 
+         #ifdef _OS_ANDROID
+@@ -1212,6 +1362,8 @@ namespace GAPI {
+ 
+             #if defined(_OS_WIN) || defined(_OS_LINUX) || (defined(__SDL2__) && (defined(_GAPI_GLES2) || defined(_SDL2_OPENGL)))
+                 GetProcOGL(glGenerateMipmap);
++                if (!glGenerateMipmap && extSupport("GL_EXT_framebuffer_object"))
++                    glGenerateMipmap = (PFNGLGENERATEMIPMAPPROC)GetProc("glGenerateMipmapEXT");
+                 #ifdef _OS_WIN
+                     GetProcOGL(glTexImage3D);
+                 #endif
+@@ -1371,6 +1523,9 @@ namespace GAPI {
+         glDepthFunc(GL_LEQUAL);
+ 
+     #ifdef FFP
++        #ifdef _SDL2_OPENGL
++            initEnvironmentCapture();
++        #endif
+         glEnable(GL_TEXTURE_2D);
+         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+         glEnableClientState(GL_COLOR_ARRAY);
+@@ -1480,6 +1635,9 @@ namespace GAPI {
+ 
+     void deinit() {
+         #ifdef FFP
++            #ifdef _SDL2_OPENGL
++                deinitEnvironmentCapture();
++            #endif
+             return;
+         #endif
+         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+@@ -1755,10 +1913,22 @@ namespace GAPI {
+     }
+ 
+     void setFog(const vec4 &params) {
+-        // FFP TODO
++    #ifdef FFP
++        if (params.w <= 0.0f) {
++            glDisable(GL_FOG);
++            return;
++        }
++
++        // The shader uses radial distance. Fixed-function fog uses eye-space depth.
++        const GLfloat color[] = { params.x, params.y, params.z, 1.0f };
++        glFogf(GL_FOG_MODE, GL_EXP);
++        glFogf(GL_FOG_DENSITY, params.w);
++        glFogfv(GL_FOG_COLOR, color);
++        glEnable(GL_FOG);
++    #endif
+     }
+ 
+-    void DIP(Mesh *mesh, const MeshRange &range) {
++    void DIP(Mesh *mesh, const MeshRange &range, const Index *clientIndices = NULL) {
+     #ifdef FFP
+         mat4 m = mView * mModel;
+         glMatrixMode(GL_MODELVIEW);
+@@ -1768,7 +1938,7 @@ namespace GAPI {
+             Core::active.shader->validate();
+         }
+ 
+-        glDrawElements(GL_TRIANGLES, range.iCount, sizeof(Index) == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, mesh->iBuffer + range.iStart);
++        glDrawElements(GL_TRIANGLES, range.iCount, sizeof(Index) == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, clientIndices ? clientIndices : mesh->iBuffer + range.iStart);
+     }
+ 
+     vec4 copyPixel(int x, int y) {
+diff --git a/src/input.h b/src/input.h
+index 942bc2a2116be2fe9bfe933af59b6e40e654be5e..41515df69715f38eaa0cc63a7cd5ae758365400b 100644
+--- a/src/input.h
++++ b/src/input.h
+@@ -160,6 +160,10 @@ namespace Input {
+         return ikNone;
+     }
+ 
++    void resetJoy(int index) {
++        memset(&joy[index], 0, sizeof(joy[index]));
++    }
++
+     void reset() {
+         memset(down,    0, sizeof(down));
+         memset(&mouse,  0, sizeof(mouse));
+@@ -238,12 +242,11 @@ namespace Input {
+                 KeySet &c = ctrl.keys[i];
+                 newState[j][i] = (c.key != ikNone && down[c.key]) || (c.joy != jkNone && joy[ctrl.joyIndex].down[c.joy]) || hmd.state[i];
+             }
+-            // Pinedra: the gamepad's Start opens and closes the inventory as Select does, the pause
+-            // a console player reaches for. The engine had Start add a second player (one pad here:
+-            // in a game for one it only put out Lara's fire, a cheat). The keyboard's Start key
+-            // stays the engine's.
++            // Keep Start as pause on the primary pad. A separate player-two pad can
++            // still send the engine's join/leave action.
+             KeySet &s = ctrl.keys[cStart];
+-            if (s.joy != jkNone && joy[ctrl.joyIndex].down[s.joy]) {
++            if ((j == 0 || ctrl.joyIndex == Core::settings.controls[0].joyIndex) &&
++                s.joy != jkNone && joy[ctrl.joyIndex].down[s.joy]) {
+                 newState[j][cInventory] = true;
+                 newState[j][cStart] = (s.key != ikNone && down[s.key]) || hmd.state[cStart];
+             }
+diff --git a/src/inventory.h b/src/inventory.h
+index 9ce1a92960dec202d00524236674ff7b35b584ba..55d000860b407a18fba70f640901c9dbcbbb0d41 100644
+--- a/src/inventory.h
++++ b/src/inventory.h
+@@ -55,10 +55,20 @@ struct OptionItem {
+             case STR_OPT_DETAIL_LIGHTING : stg.detail.setLighting((Core::Settings::Quality)value); return stg.detail.lighting == value;
+             case STR_OPT_DETAIL_SHADOWS  : stg.detail.setShadows((Core::Settings::Quality)value);  return stg.detail.shadows  == value;
+             case STR_OPT_DETAIL_WATER    : stg.detail.setWater((Core::Settings::Quality)value);    return stg.detail.water    == value;
++            case STR_OPT_RESOLUTION      : return Core::Settings::supportsScale(value);
++            case STR_OPT_DETAIL_STEREO   : return Core::Settings::supportsStereo(value);
+             default : return true;
+         }
+     }
+ 
++    int nextValue(uint8 value, int step) const {
++        for (int next = int(value) + step; next >= 0 && next <= maxValue; next += step) {
++            if (checkValue(uint8(next)))
++                return next;
++        }
++        return -1;
++    }
++
+     float drawParam(float x, float y, float w, StringID oStr, bool active, uint8 value) const {
+         if (oStr != STR_EMPTY) {
+             UI::textOut(vec2(x + 32.0f, y), oStr);
+@@ -83,8 +93,8 @@ struct OptionItem {
+             maxWidth = maxWidth / 2 + 8;
+             x += w * 0.5f;
+             if (maxValue != 0xFF) {
+-                if (checkValue(value - 1)) UI::specOut(vec2(x - maxWidth - 16.0f, y), 108);
+-                if (checkValue(value + 1)) UI::specOut(vec2(x + maxWidth, y), 109);
++                if (nextValue(value, -1) >= 0) UI::specOut(vec2(x - maxWidth - 16.0f, y), 108);
++                if (nextValue(value, +1) >= 0) UI::specOut(vec2(x + maxWidth, y), 109);
+             }
+         }
+         return y + LINE_HEIGHT;
+@@ -223,6 +233,9 @@ struct Inventory {
+     IGame   *game;
+     Texture *title;
+     Texture *background[3]; // [LEFT EYE or SINGLE, RIGHT EYE, TEMP]
++#if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++    Texture *sceneBackground = NULL;
++#endif
+     Video   *video;
+ 
+     bool    playLogo;
+@@ -485,18 +498,15 @@ struct Inventory {
+                 case cUp     : nextSlot(slot, -1); break;
+                 case cDown   : nextSlot(slot, +1); break;
+                 case cLeft   :
+-                    if (opt->type == OptionItem::TYPE_PARAM && (opt->maxValue != 0xFF) && opt->checkValue(value - 1)) {
+-                        value--;
+-                        timer = 0.2f;
+-                        return opt;
+-                    }    
+-                    break;
+                 case cRight  :
+-                    if (opt->type == OptionItem::TYPE_PARAM && (opt->maxValue != 0xFF) && opt->checkValue(value + 1)) {
+-                        value++;
+-                        timer = 0.2f;
+-                        return opt;
+-                    }    
++                    if (opt->type == OptionItem::TYPE_PARAM && opt->maxValue != 0xFF) {
++                        const int next = opt->nextValue(value, key == cLeft ? -1 : +1);
++                        if (next >= 0) {
++                            value = uint8(next);
++                            timer = 0.2f;
++                            return opt;
++                        }
++                    }
+                     break;
+                 default      : ;
+             }
+@@ -629,6 +639,10 @@ struct Inventory {
+ 
+         delete title;
+         title = NULL;
++    #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        delete sceneBackground;
++        sceneBackground = NULL;
++    #endif
+     }
+ 
+     void reset() {
+@@ -1871,6 +1885,21 @@ struct Inventory {
+         Texture *backTex = NULL;
+     #ifdef FFP
+         backTex = Core::blackTex;
++    #if defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        if (sceneBackground) {
++            backTex = sceneBackground;
++            const int u0 = 16384 / backTex->width;
++            const int v0 = 16384 / backTex->height;
++            const int u1 = (backTex->origWidth * 2 - 1) * 32767 / (backTex->width * 2);
++            const int v1 = (backTex->origHeight * 2 - 1) * 32767 / (backTex->height * 2);
++            vertices[0].texCoord = short4(u0, v1, 0, 0);
++            vertices[1].texCoord = short4(u1, v1, 0, 0);
++            vertices[2].texCoord = short4(u1, v0, 0, 0);
++            vertices[3].texCoord = short4(u0, v0, 0, 0);
++            for (Vertex &v : vertices)
++                v.light = ubyte4(115, 115, 115, uint8(phaseRing * 255));
++        }
++    #endif
+ 
+         mat4 m;
+         m.identity();
+@@ -1942,7 +1971,11 @@ struct Inventory {
+             else
+                 renderGameBG(view);
+         } else {
++        #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++            if (isActive() && !game->getLevel()->isTitle() && titleTimer == 0.0f)
++        #else
+             if (background[1])
++        #endif
+                 renderGameBG(view);
+             else
+                 renderTitleBG(1.0f, sy, alpha);
+diff --git a/src/lara.h b/src/lara.h
+index bc893194f044e6a202d0a15998fcf2981fa46960..40b427ef156ef27747802ebe86ffdc9f1774b9af 100644
+--- a/src/lara.h
++++ b/src/lara.h
+@@ -310,6 +310,12 @@ struct Lara : Character {
+     Controller        *keyItem;
+     Lightning         *lightning;
+     Texture           *environment;
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    RoomReflectionMap midasEnvironment;
++    vec3              midasReflectionOrigin;
++    int               midasReflectionRoom = TR::NO_ROOM;
++    bool              midasReflectionPending = false;
++#endif
+     vec2              rotFactor;
+ 
+     float       oxygen;
+@@ -747,6 +753,10 @@ struct Lara : Character {
+     }
+ 
+     void reset(int room, const vec3 &pos, float angle, Stand forceStand = STAND_GROUND) {
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        midasReflectionPending = false;
++        midasEnvironment.clear();
++    #endif
+         statsDistDelta = 0.0f;
+ 
+         visibleMask = 0xFFFFFFFF;
+@@ -1677,8 +1687,13 @@ struct Lara : Character {
+                 break;
+             }
+             case TR::HIT_MIDAS : {
+-            // generate environment map for reflections
++            #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++                midasReflectionRoom = getRoomIndex();
++                midasReflectionOrigin = pos - vec3(0, 384, 0);
++                midasReflectionPending = true;
++            #else
+                 bakeEnvironment(environment);
++            #endif
+             // set death animation
+                 animation.setAnim(level->models[TR::MODEL_LARA_SPEC].animation + 1);
+                 camera->doCutscene(pos, angle.y);
+@@ -2238,6 +2253,8 @@ struct Lara : Character {
+                         flags.active |= info.trigInfo.mask;
+ 
+                     if ( (flags.active == TR::ACTIVE) || (((level->version & (TR::VER_TR2 | TR::VER_TR3))) && flags.active) ) {
++                        if (flags.once != info.trigInfo.once || level->state.flags.track != track) {
++                        }
+                         flags.once |= info.trigInfo.once;
+                         game->playTrack(track);
+                     } else
+@@ -3825,6 +3842,16 @@ struct Lara : Character {
+         }
+     }
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    void prepareMidasReflection() {
++        if (!midasReflectionPending)
++            return;
++
++        midasReflectionPending = false;
++        midasEnvironment.capture(game, midasReflectionRoom, midasReflectionOrigin, 64);
++    }
++#endif
++
+     uint32 getMidasMask() {
+         if (state == STATE_MIDAS_USE)
+             return JOINT_MASK_ARM_L3 | JOINT_MASK_ARM_R3;
+@@ -3870,20 +3897,36 @@ struct Lara : Character {
+             }
+         }
+ 
+-        if (state == STATE_MIDAS_DEATH /* && Core::pass == Core::passCompose */) {
+-            game->setRoomParams(getRoomIndex(), Shader::MIRROR, 1.2f, 1.0f, 0.2f, 1.0f, false);
+-        /* catsuit test
+-            game->setRoomParams(getRoomIndex(), Shader::MIRROR, 0.3f, 0.3f, 0.3f, 1.0f, false);
+-            Core::updateLights();
+-        */
+-            GAPI::Texture *dtex = Core::active.textures[sDiffuse];
+-
+-            environment->bind(sDiffuse);
+-            visibleMask ^= 0xFFFFFFFF;
+-            Controller::render(frustum, mesh, type, caustics);
+-            visibleMask ^= 0xFFFFFFFF;
+-
+-            if (dtex) dtex->bind(sDiffuse);
++        if (state == STATE_MIDAS_DEATH) {
++            visibleMask = ~visMask;
++        #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            if (Core::pass == Core::passCompose && midasEnvironment.faces[0]) {
++                vec3 tint(1.2f, 1.0f, 0.2f);
++                if (mesh->viewUnderwater)
++                    tint *= WATER_TINT;
++                EnvironmentReflection::Material material(midasEnvironment.faces, tint, 1, true);
++                EnvironmentReflection::Material *const previous = mesh->environmentReflection;
++                mesh->environmentReflection = &material;
++                Controller::render(frustum, mesh, type, caustics);
++                mesh->environmentReflection = previous;
++                EnvironmentReflection::draw(material);
++                visibleMask = visMask;
++                return;
++            }
++        #endif
++            if (environment) {
++                game->setRoomParams(getRoomIndex(), Shader::MIRROR, 1.2f, 1.0f, 0.2f, 1.0f, false);
++                GAPI::Texture *dtex = Core::active.textures[sDiffuse];
++                environment->bind(sDiffuse);
++                Controller::render(frustum, mesh, type, caustics);
++                if (dtex) dtex->bind(sDiffuse);
++            } else {
++            #if defined(FFP) && defined(_GAPI_GL) && !defined(_GAPI_GLES)
++                FixedFunctionModelTint tint(vec4(1.0f, 0.68f, 0.14f, 0.72f));
++            #endif
++                Controller::render(frustum, mesh, type, caustics);
++            }
++            visibleMask = visMask;
+         }
+     }
+ };
+diff --git a/src/level.h b/src/level.h
+index 2ba1faf473d2ea956ad02434c09384c857d1e8e0..5451bec093c988143dfad12a1c7aefe162ce1fe6 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -372,11 +372,16 @@ struct Level : IGame {
+     #endif
+     }
+ 
+-    virtual void applySettings(const Core::Settings &settings) {
++    virtual void applySettings(const Core::Settings &requested) {
++        Core::Settings settings = requested;
++        settings.validateDisplayModes();
++
+         if (settings.detail.filter != Core::settings.detail.filter) {
+             atlasRooms->setFilterQuality(settings.detail.filter);
+-            atlasObjects->setFilterQuality(settings.detail.filter);
+-            atlasSprites->setFilterQuality(settings.detail.filter);
++            if (atlasObjects != atlasRooms)
++                atlasObjects->setFilterQuality(settings.detail.filter);
++            if (atlasSprites != atlasRooms && atlasSprites != atlasObjects)
++                atlasSprites->setFilterQuality(settings.detail.filter);
+         }
+ 
+         bool rebuildMesh    = settings.detail.water    != Core::settings.detail.water;
+@@ -526,11 +531,10 @@ struct Level : IGame {
+         TR::Room &room = level.rooms[roomIndex];
+ 
+         if (room.dynLightsCount) {
+-            Core::lightPos[3]   = room.dynLights[0].pos;
+-            Core::lightColor[3] = room.dynLights[0].color;
++            const TR::Room::DynLight &light = room.dynLights[0];
++            Core::setLight(3, light.pos, light.color, light.muzzle);
+         } else {
+-            Core::lightPos[3]   = vec4(0);
+-            Core::lightColor[3] = vec4(0, 0, 0, 1);
++            Core::setLight(3, vec4(0), vec4(0, 0, 0, 1));
+         }
+ 
+         if (type == Shader::SPRITE) {
+@@ -569,11 +573,22 @@ struct Level : IGame {
+         
+         setShader(Core::pass, type, (Core::pass == Core::passAmbient) ? false : room.flags.water, alphaTest);
+ 
+-        if (room.flags.water) {
+-            Core::setFog(underwaterFogParams);
++        vec4 fog = room.flags.water ? underwaterFogParams : levelFogParams;
++    #ifdef FFP
++        if (Core::pass != Core::passCompose) {
++            fog = FOG_NONE;
+         } else {
+-            Core::setFog(levelFogParams);
++        #if defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++            if (mesh->viewUnderwater)
++                fog = underwaterFogParams;
++        #endif
++            if (type == Shader::SPRITE || mesh->transparent == 2) {
++                // Extinguish premultiplied and additive colors without adding fog to transparent texels.
++                fog.x = fog.y = fog.z = 0.0f;
++            }
+         }
++    #endif
++        Core::setFog(fog);
+ 
+         #ifdef _GAPI_SW
+             GAPI::setPalette(room.flags.water ? GAPI::swPaletteWater : GAPI::swPaletteColor);
+@@ -593,7 +608,13 @@ struct Level : IGame {
+ 
+         Core::active.shader->setParam(uParam, Core::params);
+ 
++    #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        const uint32 muzzleMask = type == Shader::ROOM && Core::pass == Core::passCompose && !Core::support.VBO
++            ? Core::muzzleLightMask : 0;
++        Core::updateLights(muzzleMask);
++    #else
+         Core::updateLights();
++    #endif
+ 
+         if (Core::settings.detail.shadows > Core::Settings::MEDIUM) {
+             Core::active.shader->setParam(uContacts, Core::contacts[0], MAX_CONTACTS);
+@@ -614,8 +635,141 @@ struct Level : IGame {
+         Core::basis.identity();
+     }
+ 
++#if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++    struct SceneCaptureState {
++        Camera *camera;
++        GAPI::FramebufferCaptureState framebuffer;
++        Core::Active active;
++        int32 renderState;
++        short4 viewport, scissor;
++        mat4 viewInv, view, proj, viewProj, model;
++        Basis basis;
++        vec4 viewPos, params;
++        Frustum frustum;
++        int16 eyeRoom;
++        float eye, aspect;
++        Core::Pass pass;
++
++        explicit SceneCaptureState(Camera *camera) : camera(camera), active(Core::active),
++            renderState(Core::renderState), viewport(Core::viewport), scissor(Core::scissor),
++            viewInv(Core::mViewInv), view(Core::mView), proj(Core::mProj), viewProj(Core::mViewProj),
++            model(Core::mModel), basis(Core::basis), viewPos(Core::viewPos), params(Core::params),
++            frustum(*camera->frustum), eyeRoom(camera->eye.room), eye(Core::eye), aspect(camera->aspect),
++            pass(Core::pass) {
++            GAPI::beginFramebufferCapture(framebuffer);
++            Core::pushLights();
++            Core::renderState &= ~RS_TARGET;
++            Core::eye = 0.0f;
++        }
++
++        ~SceneCaptureState() {
++            Core::mViewInv = viewInv;
++            Core::mView = view;
++            Core::mProj = proj;
++            Core::mViewProj = viewProj;
++            Core::mModel = model;
++            Core::basis = basis;
++            Core::viewPos = viewPos;
++            Core::params = params;
++            *camera->frustum = frustum;
++            camera->eye.room = eyeRoom;
++            camera->aspect = aspect;
++            Core::eye = eye;
++            Core::pass = pass;
++            Core::active = active;
++            Core::renderState = renderState;
++            Core::viewport = viewport;
++            Core::scissor = scissor;
++            Core::popLights();
++            GAPI::endFramebufferCapture(framebuffer);
++        }
++
++        bool beginTarget(const Texture *target) {
++            if (!GAPI::bindCaptureTarget(target))
++                return false;
++
++            Core::setViewport(0, 0, target->origWidth, target->origHeight);
++            Core::setScissor(Core::viewport);
++            Core::setDepthTest(true);
++            Core::setDepthWrite(true);
++            Core::setColorWrite(true, true, true, true);
++            Core::setCullMode(cmFront);
++            Core::validateRenderState();
++            GAPI::clear(true, true);
++            return true;
++        }
++    };
++
++    void renderEnvironmentFaces(int roomIndex, const vec3 &pos, Texture **targets, int stride) {
++        if (!Core::support.environmentCapture || !camera || !targets || stride <= 0)
++            return;
++
++        // Capture before the main view needs its window depth buffer.
++        SceneCaptureState capture(camera);
++        Core::resetLights();
++        Core::pass = Core::passAmbient;
++        setupBinding();
++
++        int16 room = roomIndex;
++        level.getSector(room, pos);
++
++        int face = 0;
++        for (; face < 6; face++) {
++            Texture *target = targets[face * stride];
++            if (!capture.beginTarget(target))
++                break;
++
++            setupCubeCamera(pos, face);
++            renderView(room, false, false);
++        }
++
++        Core::environmentCaptureComplete = face == 6;
++    }
++
++    void captureInventoryBackground() {
++        Texture *previous = inventory->sceneBackground;
++        inventory->sceneBackground = NULL;
++        if (!Core::support.environmentCapture || !camera || !players[0] || players[1] ||
++            Core::settings.detail.stereo != Core::Settings::STEREO_OFF || Core::width <= 0 || Core::height <= 0) {
++            delete previous;
++            return;
++        }
++
++        const int longest = max(Core::width, Core::height);
++        const int size = min(256, longest);
++        const int width = max(1, Core::width * size / longest);
++        const int height = max(1, Core::height * size / longest);
++        Texture *target = previous;
++        bool captured = false;
++        {
++            SceneCaptureState capture(camera);
++            if (!target || target->origWidth != width || target->origHeight != height)
++                target = new Texture(width, height, 1, FMT_RGBA, OPT_TARGET);
++
++            if (capture.beginTarget(target)) {
++                Core::pass = Core::passCompose;
++                camera->aspect = float(Core::width) / float(Core::height);
++                setup();
++                renderView(camera->getRoomIndex(), false, false);
++                captured = true;
++            }
++        }
++        if (previous != target)
++            delete previous;
++        if (captured)
++            inventory->sceneBackground = target;
++        else
++            delete target;
++    }
++#endif
++
+     virtual void renderEnvironment(int roomIndex, const vec3 &pos, Texture **targets, int stride = 0, Core::Pass pass = Core::passAmbient) {
+         #ifdef FFP
++            #if defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++                Core::environmentCaptureComplete = false;
++                if (pass == Core::passAmbient)
++                    renderEnvironmentFaces(roomIndex, pos, targets, stride);
++            #endif
+             return;
+         #endif
+ 
+@@ -772,7 +926,8 @@ struct Level : IGame {
+             e.intensity = 4096;
+         else
+             if (e.isSprite()) {
+-                if (e.type == TR::Entity::LAVA_PARTICLE || e.type == TR::Entity::FLAME)
++                if (e.type == TR::Entity::LAVA_PARTICLE || e.type == TR::Entity::FLAME ||
++                    e.type == TR::Entity::RICOCHET)
+                     e.intensity = 0; // emissive
+                 else
+                     e.intensity = 0x1FFF - level.rooms[room].ambient;
+@@ -954,7 +1109,7 @@ struct Level : IGame {
+         memset(players, 0, sizeof(players));
+         player = NULL;
+ 
+-        underwaterColor     = vec3(0.6f, 0.9f, 0.9f);
++        underwaterColor     = WATER_TINT;
+         underwaterFogParams = vec4(underwaterColor * 0.2f, 1.0f / (6 * 1024));
+         levelFogParams      = TR::getFogParams(level.id);
+ 
+@@ -1347,7 +1502,7 @@ struct Level : IGame {
+         return 0; // RU
+     }
+ 
+-    static void fillCallback(Atlas *atlas, int id, int tileX, int tileY, int atlasWidth, int atlasHeight, Atlas::Tile &tile, void *userData, void *data) {
++    static const uint32* getCommonTexData(int id) {
+         static const uint32 CommonTexData[CTEX_MAX][25] = {
+             // flash bar
+                 { 0x00000000, 0xFFA20058, 0xFFFFFFFF, 0xFFA20058, 0x00000000 },
+@@ -1368,7 +1523,10 @@ struct Level : IGame {
+             // white sprite
+                 { 0xFFFFFFFF },
+             };
++        return CommonTexData[id];
++    }
+ 
++    static void fillCallback(Atlas *atlas, int id, int tileX, int tileY, int atlasWidth, int atlasHeight, Atlas::Tile &tile, void *userData, void *data) {
+         int stride = 256, uvCount;
+         short2 *uv = NULL;
+ 
+@@ -1454,7 +1612,7 @@ struct Level : IGame {
+                         }
+ 
+                         for (int i = 0; i < (mm.z + 1) * (mm.w + 1); i++) {
+-                            src[i] = ((Color32*)&CommonTexData[id])[i];
++                            src[i] = Color32(getCommonTexData(id)[i]);
+                         }
+                         break;
+                     default : return;
+@@ -1761,18 +1919,46 @@ struct Level : IGame {
+             atlasSprites =
+             atlasGlyphs  = new Texture(level.tiles4, level.tilesCount, level.cluts, level.clutsCount);
+         #else
+-            // Pinedra: one page more, white, for the faces that take a palette colour and no texture
+-            // (CommonTex's white ones): an atlas holds them, these pages did not, and such faces (Lara's
+-            // arms and legs) took the first texel of page 0
++            // Pinedra: one page for the generated UI bars and untextured faces.
+             int pages = level.tilesCount + 1;
+             Texture::Tile *tiles = new Texture::Tile[pages];
+             for (int i = 0; i < level.tilesCount; i++) {
+                 tiles[i].width = tiles[i].height = 256;
+                 tiles[i].data = new uint32[256 * 256];
+             }
+-            tiles[level.tilesCount].width = tiles[level.tilesCount].height = 4;
+-            tiles[level.tilesCount].data = new uint32[16];
+-            memset(tiles[level.tilesCount].data, 0xFF, 16 * sizeof(uint32));
++            const int commonSize = 16;
++            Texture::Tile &commonPage = tiles[level.tilesCount];
++            commonPage.width = commonPage.height = commonSize;
++            commonPage.data = new uint32[commonSize * commonSize];
++            memset(commonPage.data, 0xFF, commonSize * commonSize * sizeof(uint32));
++
++            // Pad each bar with its edge texels so linear filtering stays inside the bar.
++            // Keep the center of the page white for untextured faces and UI frames.
++            const int barHeight = 5;
++            int barX = 1;
++            for (int id = CTEX_HEALTH; id <= CTEX_OPTION; id++) {
++                const int barWidth = id == CTEX_OPTION ? 5 : 1;
++                const uint32 *pixels = getCommonTexData(id);
++                for (int y = 0; y < barHeight + 2; y++) {
++                    const uint32 *row = pixels + clamp(y - 1, 0, barHeight - 1) * barWidth;
++                    for (int x = -1; x <= barWidth; x++)
++                        commonPage.data[y * commonSize + barX + x] = row[clamp(x, 0, barWidth - 1)];
++                }
++
++                const int u0 = barX * 32767 / commonSize;
++                const int u1 = (barX + barWidth) * 32767 / commonSize;
++                const int v0 = 32767 / commonSize;
++                const int v1 = (barHeight + 1) * 32767 / commonSize;
++                TR::TextureInfo &tex = CommonTex[id];
++                tex.type = tex.dataType = TR::TEX_TYPE_SPRITE;
++                tex.tile = level.tilesCount;
++                tex.clut = 0;
++                tex.texCoordAtlas[0] = tex.texCoord[0] = short2(u0, v0);
++                tex.texCoordAtlas[1] = tex.texCoord[1] = short2(u1, v0);
++                tex.texCoordAtlas[2] = tex.texCoord[2] = short2(u1, v1);
++                tex.texCoordAtlas[3] = tex.texCoord[3] = short2(u0, v1);
++                barX += barWidth + 2;
++            }
+ 
+             for (int i = 0; i < level.objectTexturesCount; i++) {
+                 TR::TextureInfo &t = level.objectTextures[i];
+@@ -1804,6 +1990,7 @@ struct Level : IGame {
+             atlasObjects =
+             atlasSprites =
+             atlasGlyphs  = new Texture(tiles, pages);
++            atlasRooms->setFilterQuality(Core::settings.detail.filter);
+ 
+             for (int i = 0; i < pages; i++)
+                 delete[] tiles[i].data;
+@@ -1947,9 +2134,41 @@ struct Level : IGame {
+             mesh->renderBox();
+             Core::setCullMode(cmFront);
+         } else {
++        #if defined(FFP) && defined(_GAPI_GL) && !defined(_GAPI_GLES)
++            Basis skyBasis[MAX_JOINTS];
++            const int parts = level.models[level.extra.sky].mCount;
++            if (parts > 0 && parts <= COUNT(skyBasis)) {
++                for (int i = 0; i < parts; i++)
++                    skyBasis[i].identity();
++
++                Basis *previousBasis = Core::active.basis;
++                const int previousCount = Core::active.basisCount;
++                const mat4 previousModel = Core::mModel;
++                Core::setBasis(skyBasis, parts);
++                Core::validateRenderState();
++
++                // Keep the authored sky at the far depth, as the sky shader does.
++                glPushAttrib(GL_LIGHTING_BIT | GL_FOG_BIT | GL_DEPTH_BUFFER_BIT |
++                             GL_VIEWPORT_BIT | GL_TRANSFORM_BIT);
++                glMatrixMode(GL_MODELVIEW);
++                glPushMatrix();
++                glDisable(GL_LIGHTING);
++                glDisable(GL_FOG);
++                glDepthRange(1.0, 1.0);
++                glDepthMask(GL_FALSE);
++                mesh->renderModel(level.extra.sky);
++                glPopMatrix();
++                glPopAttrib();
++
++                Core::active.basis = previousBasis;
++                Core::active.basisCount = previousCount;
++                Core::mModel = previousModel;
++            }
++        #else
+             Basis b;
+             Core::setBasis(&b, 1); // unused
+             mesh->renderModel(level.extra.sky);
++        #endif
+         }
+ 
+         Core::setViewProj(mView, mProj);
+@@ -2064,6 +2283,7 @@ struct Level : IGame {
+             vec3 center = room.getCenter();
+             int ambient = room.getAmbient(int(center.x), int(center.y), int(center.z));
+ 
++            mesh->transparent = transp;
+             setRoomParams(roomIndex, Shader::ROOM, 1.0f, intensityf(ambient), 0.0f, 1.0f, transp == 1);
+ 
+             basis.pos = room.getOffset();
+@@ -2071,8 +2291,9 @@ struct Level : IGame {
+ 
+             Core::mModel.setPos(basis.pos);
+ 
+-            mesh->transparent = transp;
+-            mesh->renderRoomGeometry(roomIndex);
++            const bool compose = Core::pass == Core::passCompose;
++            mesh->renderRoomGeometry(roomIndex, compose ? Core::muzzleLightMask : 0,
++                                     compose && room.flags.water ? &underwaterColor : NULL);
+ 
+             i += dir;
+         }
+@@ -2145,8 +2366,10 @@ struct Level : IGame {
+         }
+ 
+         Shader::Type type = isModel ? Shader::ENTITY : Shader::SPRITE;
++    #if !defined(FFP) || !defined(_SDL2_OPENGL) || !defined(_GAPI_GL)
+         if (entity.type == TR::Entity::CRYSTAL)
+             type = Shader::MIRROR;
++    #endif
+ 
+         if (isModel) { // model
+             ASSERT(controller->intensity >= 0.0f);
+@@ -2183,6 +2406,15 @@ struct Level : IGame {
+             }
+         }
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        if (Core::pass == Core::passCompose && (level.version & TR::VER_TR1) && entity.isLara()) {
++            // Apply the view's fog independently of Lara's vertex submersion.
++            vec4 fog = camera->isUnderwater() ? underwaterFogParams : levelFogParams;
++            if (mesh->transparent == 2)
++                fog.x = fog.y = fog.z = 0.0f;
++            Core::setFog(fog);
++        }
++    #endif
+         controller->render(camera->frustum, mesh, type, room.flags.water);
+     }
+ 
+@@ -2422,6 +2654,22 @@ struct Level : IGame {
+         setupBinding();
+     }
+ 
++    void setupEntitySpriteBatch(Basis &basis) {
++        atlasSprites->bind(sDiffuse);
++        Core::lightPos[0]   = vec4(0, 0, 0, 0);
++        Core::lightColor[0] = vec4(0, 0, 0, 1);
++        setRoomParams(getLara()->getRoomIndex(), Shader::SPRITE, 1.0f, 1.0f, 0.0f, 1.0f, mesh->transparent == 1);
++
++        basis.w   = 1.0f;
++        basis.pos = Core::viewPos.xyz();
++    #ifdef MERGE_SPRITES
++        basis.rot = Core::mViewInv.getRot();
++    #else
++        basis.rot = quat(0, 0, 0, 1);
++    #endif
++        Core::setBasis(&basis, 1);
++    }
++
+     void renderEntitiesTransp(int transp) {
+         mesh->dynBegin();
+         mesh->transparent = transp;
+@@ -2430,31 +2678,40 @@ struct Level : IGame {
+         for (int i = 0; i < level.entitiesCount; i++) {
+             TR::Entity &e = level.entities[i];
+             if (!e.controller || e.modelIndex == 0) continue;
++        #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++            if (e.modelIndex < 0 || e.type == TR::Entity::TRAP_LAVA_EMITTER) continue;
++        #endif
+             renderEntity(e);
+         }
+ 
+-        {
+-            PROFILE_MARKER("ENTITY_SPRITES");
++        PROFILE_MARKER("ENTITY_SPRITES");
++        Basis basis;
+ 
+-            if (mesh->dynICount) {
+-                atlasSprites->bind(sDiffuse);
+-                Core::lightPos[0]   = vec4(0, 0, 0, 0);
+-                Core::lightColor[0] = vec4(0, 0, 0, 1);
+-                setRoomParams(getLara()->getRoomIndex(), Shader::SPRITE, 1.0f, 1.0f, 0.0f, 1.0f, mesh->transparent == 1);
++    #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        // Tile and capacity changes may flush during collection. Keep every flush in the
++        // sprite pass so it uses the camera-origin translation and the right texture.
++        const mat4 oldModel = Core::mModel;
++        bool startedSprites = false;
++        for (int i = 0; i < level.entitiesCount; i++) {
++            TR::Entity &e = level.entities[i];
++            if (!e.controller || e.modelIndex == 0) continue;
++            if (e.modelIndex > 0 && e.type != TR::Entity::TRAP_LAVA_EMITTER) continue;
+ 
+-                Basis b;
+-                b.w   = 1.0f;
+-                b.pos = Core::viewPos.xyz();
+-                #ifdef MERGE_SPRITES
+-                    b.rot = Core::mViewInv.getRot();
+-                #else
+-                    b.rot = quat(0, 0, 0, 1);
+-                #endif
+-                Core::setBasis(&b, 1);
++            if (!startedSprites) {
++                setupEntitySpriteBatch(basis);
++                Core::mModel.identity();
++                Core::mModel.setPos(basis.pos);
++                startedSprites = true;
+             }
+-
+-            mesh->dynEnd();
++            renderEntity(e);
+         }
++        mesh->dynEnd();
++        Core::mModel = oldModel;
++    #else
++        if (mesh->dynICount)
++            setupEntitySpriteBatch(basis);
++        mesh->dynEnd();
++    #endif
+     }
+ 
+     void renderEntities(int transp) {
+@@ -2472,9 +2729,11 @@ struct Level : IGame {
+             Core::setBlendMode(bmPremult);
+             renderEntitiesTransp(transp);
+ 
+-        #ifndef FFP
+-            Core::setFog(FOG_NONE);
+-            Core::whiteTex->bind(sDiffuse);
++        #if !defined(FFP) || (defined(_GAPI_GL) && !defined(_GAPI_GLES))
++            #ifndef FFP
++                Core::setFog(FOG_NONE);
++                Core::whiteTex->bind(sDiffuse);
++            #endif
+             Core::setBlendMode(bmMult);
+             for (int i = 0; i < level.entitiesCount; i++) {
+                 TR::Entity &entity = level.entities[i];
+@@ -2635,6 +2894,12 @@ struct Level : IGame {
+     virtual void renderView(int roomIndex, bool water, bool showUI, int roomsCount = 0, RoomDesc *roomsList = NULL) {
+         PROFILE_MARKER("VIEW");
+ 
++    #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        const bool previousViewUnderwater = mesh->viewUnderwater;
++        mesh->viewUnderwater = Core::pass == Core::passCompose &&
++                               (level.version & TR::VER_TR1) && camera->isUnderwater();
++    #endif
++
+         if (water && waterCache)
+             waterCache->reset();
+ 
+@@ -2752,6 +3017,9 @@ struct Level : IGame {
+             waterCache->blitTexture(screen);
+         }
+ 
++    #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        mesh->viewUnderwater = previousViewUnderwater;
++    #endif
+         if (showUI) {
+             renderUI();
+         }
+@@ -3264,6 +3532,13 @@ struct Level : IGame {
+             initReflections();
+         }
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        for (int i = 0; i < COUNT(players); ++i) {
++            if (players[i])
++                players[i]->prepareMidasReflection();
++        }
++    #endif
++
+         if (ambientCache) {
+             ambientCache->processQueue();
+         }
+@@ -3285,7 +3560,12 @@ struct Level : IGame {
+     #endif
+ 
+         if (copyBg) {
++        #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++            if (!level.isTitle() && !level.isCutsceneLevel() && !inventory->video)
++                captureInventoryBackground();
++        #else
+             inventory->prepareBackground();
++        #endif
+         }
+     }
+ 
+@@ -3542,6 +3822,9 @@ struct Level : IGame {
+ 
+         float aspect = setViewport(view, eye);
+ 
++    #ifdef FFP
++        Core::setFog(FOG_NONE);
++    #endif
+         Core::pushLights();
+         Core::resetLights();
+ 
+diff --git a/src/mesh.h b/src/mesh.h
+index 6ca95e903dc3bfad9a43b911a5a626c46058570f..8b96ddf80cf33d45b7aa65168291381631dfc599 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -3,6 +3,10 @@
+ 
+ #include "core.h"
+ #include "format.h"
++#include "environment_reflection.h"
++#include "muzzle_flash_material.h"
++#include "ffp_world_lighting.h"
++#include "ffp_model_lighting.h"
+ 
+ enum CommonTexType {
+     CTEX_FLASH,
+@@ -30,6 +34,7 @@ TR::TextureInfo &whiteSprite = CommonTex[CTEX_WHITE_SPRITE];
+ #define WATER_VOLUME_OFFSET 4
+ 
+ const Color32 COLOR_WHITE( 255, 255, 255, 255 );
++const vec3 WATER_TINT(0.6f, 0.9f, 0.9f);
+ 
+ struct Mesh : GAPI::Mesh {
+     int aIndex;
+@@ -168,6 +173,9 @@ struct MeshBuilder {
+         Geometry geometry[3];
+         int      vStart;
+         int      vCount;
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        bool hasBakedVertexShades = false;
++    #endif
+     } *models;
+ 
+ // procedured
+@@ -177,6 +185,13 @@ struct MeshBuilder {
+ 
+     int transparent;
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        Array<ubyte4> roomLightingColors{0};
++        FFPModelLighting::Cache modelLighting;
++        bool viewUnderwater = false;
++        EnvironmentReflection::Material *environmentReflection = NULL;
++    #endif
++
+     #ifdef SPLIT_BY_TILE
+         uint16 curTile, curClut;
+     #endif
+@@ -410,6 +425,9 @@ struct MeshBuilder {
+                     int index = level->meshOffsets[model.mStart + j];
+                     if (index || model.mStart + j <= 0) {
+                         TR::Mesh &mesh = level->meshes[index];
++                        #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++                            models[i].hasBakedVertexShades |= mesh.hasBakedVertexShades;
++                        #endif
+                         #ifndef MERGE_MODELS
+                             geom.getNextRange(vStartModel, iCount, 0xFFFF, 0xFFFF);
+                         #endif
+@@ -1097,6 +1115,10 @@ struct MeshBuilder {
+                 vec3 n = vec3(v.normal.x, v.normal.y, v.normal.z).normal() * 32767.0f;
+                 v.normal = short4(short(n.x), short(n.y), short(n.z), f.triangle ? 1 : 0);
+                 vertices[vCount].normal = rotate(v.normal, dir);
++            #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++                if (level->version == TR::VER_TR1_PC && !useRoomTex && mesh.hasBakedVertexShades)
++                    vertices[vCount].normal.w = -1 - clamp(int(v.coord.w), 0, int(FFPModelLighting::ShadeMax));
++            #endif
+                 vertices[vCount].color  = ubyte4( c.r, c.g, c.b, c.a );
+             #ifdef FFP
+                 // Pinedra: GL takes one colour, the light: the palette's of an untextured face times it,
+@@ -1321,6 +1343,9 @@ struct MeshBuilder {
+ 
+     void addDynBar(const TR::TextureInfo &tile, const vec2 &pos, const vec2 &size, uint32 color, uint32 color2 = 0) {
+         dynCheck(1 * 6);
++    #if defined(SPLIT_BY_TILE) && defined(_GAPI_GL)
++        dynBindTile(tile);
++    #endif
+ 
+         Index *indices   = dynIndices;
+         Vertex *vertices = dynVertices;
+@@ -1357,6 +1382,9 @@ struct MeshBuilder {
+ 
+     void addDynFrame(const vec2 &pos, const vec2 &size, uint32 color1, uint32 color2) {
+         dynCheck(4 * 6);
++    #if defined(SPLIT_BY_TILE) && defined(_GAPI_GL)
++        dynBindTile(whiteSprite);
++    #endif
+ 
+         Index *indices   = dynIndices;
+         Vertex *vertices = dynVertices;
+@@ -1412,17 +1440,31 @@ struct MeshBuilder {
+         addQuad(indices, iCount, vCount, 0, vertices, NULL, false, false); vCount += 4;
+     }
+     
+-    void renderBuffer(Index *indices, int iCount, Vertex *vertices, int vCount) {
++    void renderBuffer(Index *indices, int iCount, Vertex *vertices, int vCount,
++                      uint32 muzzleMask = 0, uint32 receiverMask = 0, const vec3 *waterTint = NULL,
++                      bool waterCaustics = false) {
+         if (iCount <= 0) return;
+ 
+         dynRange.iStart = 0;
+         dynRange.iCount = iCount;
+ 
+         dynMesh->update(indices, iCount, vertices, vCount);
++    #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        if (FFPWorldLighting::draw(*dynMesh, dynRange, muzzleMask, receiverMask, roomLightingColors, waterTint, waterCaustics))
++            return;
++    #endif
+         dynMesh->render(dynRange);
+     }
+ 
+-    void renderRoomGeometry(int roomIndex) {
++    void renderRoomGeometry(int roomIndex, uint32 muzzleMask = 0, const vec3 *waterTint = NULL) {
++        uint32 receiverMask = 0;
++        const TR::Room &room = level->rooms[roomIndex];
++        const bool waterCaustics = room.flags.water;
++    #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        receiverMask = FFPWorldLighting::roomMask(room, muzzleMask);
++        if (Core::pass == Core::passCompose && viewUnderwater)
++            waterTint = &WATER_TINT;
++    #endif
+         Geometry &geom = rooms[roomIndex].geometry[transparent];
+         for (int i = 0; i < geom.count; i++) {
+             MeshRange &range = geom.ranges[i];
+@@ -1432,6 +1474,10 @@ struct MeshBuilder {
+             atlas->bindTile(range.tile, range.clut + clutOffset);
+         #endif
+ 
++        #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++            if (FFPWorldLighting::draw(*mesh, range, muzzleMask, receiverMask, roomLightingColors, waterTint, waterCaustics))
++                continue;
++        #endif
+             mesh->render(range);
+         }
+ 
+@@ -1455,7 +1501,7 @@ struct MeshBuilder {
+                     #endif
+                         ) {
+                         atlas->bindTile(tile, clut);
+-                        renderBuffer(dynIndices, iCount, dynVertices, vCount);
++                        renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics);
+                         tile = t.tile;
+                         clut = t.clut;
+                         iCount = 0;
+@@ -1474,7 +1520,7 @@ struct MeshBuilder {
+             #ifdef SPLIT_BY_TILE
+                 atlas->bindTile(tile, clut);
+             #endif
+-                renderBuffer(dynIndices, iCount, dynVertices, vCount);
++                renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics);
+             }
+         }
+     }
+@@ -1502,28 +1548,65 @@ struct MeshBuilder {
+         }
+     }
+ 
+-    void addDynSprite(int spriteIndex, const short3 &center, bool invertX, bool invertY, const Color32 &tColor, const Color32 &bColor, bool expand = false) {
+-        dynCheck(1 * 6);
+-
+-        TR::TextureInfo &sprite = level->spriteTextures[spriteIndex];
+-
+-        #ifdef SPLIT_BY_TILE
+-            if (sprite.tile != curTile
++    #ifdef SPLIT_BY_TILE
++        void dynBindTile(const TR::TextureInfo &tex) {
++            if (tex.tile != curTile
+                 #ifdef SPLIT_BY_CLUT
+-                    || sprite.clut != curClut
++                    || tex.clut != curClut
+                 #endif
+             ) {
+                 dynEnd();
+                 dynBegin();
+-                curTile = sprite.tile;
+-                curClut = sprite.clut;
++                curTile = tex.tile;
++                curClut = tex.clut;
+                 atlas->bindTile(curTile, curClut);
+             }
++        }
++    #endif
++
++    void addDynSprite(int spriteIndex, const short3 &center, bool invertX, bool invertY, const Color32 &tColor, const Color32 &bColor, bool expand = false) {
++        dynCheck(1 * 6);
++
++        TR::TextureInfo &sprite = level->spriteTextures[spriteIndex];
++
++        #ifdef SPLIT_BY_TILE
++            dynBindTile(sprite);
+         #endif
+ 
+         addSprite(dynIndices, dynVertices, dynICount, dynVCount, 0, center.x, center.y, center.z, invertX, invertY, sprite, tColor, bColor, expand);
+     }
+ 
++    void addWorldSprite(int spriteIndex, const short3 &center, Color32 color, int roomIndex, bool tintWater = true) {
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        const TR::Room &room = level->rooms[roomIndex];
++        const bool compose = Core::pass == Core::passCompose;
++        const uint32 playerSlots = (1u << 1) | (1u << 2);
++        const uint32 receiverMask = compose ? FFPWorldLighting::roomMask(room, Core::muzzleLightMask & playerSlots) : 0;
++        // World sprites share a batch, but the enemy flash belongs to the sprite's room.
++        const TR::Room::DynLight *roomFlash = NULL;
++        if (compose && room.dynLightsCount) {
++            const TR::Room::DynLight &light = room.dynLights[0];
++            if (light.muzzle && light.color.w > 0.0f && light.color.w != 1.0f)
++                roomFlash = &light;
++        }
++        const vec3 *waterTint = compose && tintWater && (level->version & TR::VER_TR1) &&
++                               (viewUnderwater || room.flags.water) ? &WATER_TINT : NULL;
++        if (waterTint && !receiverMask && !roomFlash)
++            color = FFPWorldLighting::tintSprite(color, *waterTint);
++    #endif
++        addDynSprite(spriteIndex, center, false, false, color, color);
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        if (receiverMask || roomFlash) {
++            Vertex *quad = dynVertices + dynVCount - 4;
++            for (int corner = 0; corner < 4; ++corner) {
++                const short4 &coord = quad[corner].coord;
++                const vec3 position = Core::mModel * vec3(coord.x, coord.y, coord.z);
++                quad[corner].light = FFPWorldLighting::spriteColor(color, position, receiverMask, roomFlash, waterTint);
++            }
++        }
++    #endif
++    }
++
+     void renderRoomSprites(int roomIndex) {
+     #ifndef MERGE_SPRITES
+         Core::mModel.identity();
+@@ -1531,11 +1614,11 @@ struct MeshBuilder {
+ 
+         dynBegin();
+ 
+-        TR::Room::Data &d = level->rooms[roomIndex].data;
++        const TR::Room::Data &d = level->rooms[roomIndex].data;
+         for (int j = 0; j < d.sCount; j++) {
+-            TR::Room::Data::Sprite &f = d.sprites[j];
+-            TR::Room::Data::Vertex &v = d.vertices[f.vertexIndex];
+-            addDynSprite(f.texture, d.vertices[f.vertexIndex].pos, false, false, v.color, v.color);
++            const TR::Room::Data::Sprite &f = d.sprites[j];
++            const TR::Room::Data::Vertex &v = d.vertices[f.vertexIndex];
++            addWorldSprite(f.texture, v.pos, v.color, roomIndex);
+         }
+ 
+         dynEnd();
+@@ -1548,12 +1631,18 @@ struct MeshBuilder {
+         mesh->render(range);
+     }
+ 
+-    void renderModel(int modelIndex, bool underwater = false) {
++    void renderModel(int modelIndex, bool underwater = false, bool muzzleFlash = false,
++                     float waterHeight = float(TR::NO_WATER), int16 waterRoom = TR::NO_ROOM,
++                     int instanceShade = -1, bool worldPickup = false) {
+         ASSERT((Core::pass != Core::passCompose && Core::pass != Core::passShadow && Core::pass != Core::passAmbient) || 
+                level->models[modelIndex].mCount == Core::active.basisCount);
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        const bool useViewTint = Core::pass == Core::passCompose && viewUnderwater;
++        if (useViewTint)
++            waterRoom = TR::NO_ROOM;
++    #endif
+         int part = 0;
+-
+         Geometry &geom = models[modelIndex].geometry[transparent];
+     #ifdef MERGE_MODELS
+         int i = 0;
+@@ -1584,11 +1673,34 @@ struct MeshBuilder {
+ 
+                 ASSERT(range.iCount);
+ 
++                #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++                    if (environmentReflection && mesh->iBuffer && mesh->vBuffer) {
++                        EnvironmentReflection::add(*mesh, range, *environmentReflection);
++                        continue;
++                    }
++                #endif
++
+                 #ifdef SPLIT_BY_TILE
+                     int clutOffset = underwater ? 512 : 0;
+                     atlas->bindTile(range.tile, range.clut + clutOffset);
+                 #endif
+ 
++                #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++                    if (muzzleFlash && mesh->iBuffer && mesh->vBuffer) {
++                        MuzzleFlashMaterial::draw(*mesh, range);
++                        continue;
++                    }
++                    const bool submerged = useViewTint || Core::mModel.getPos().y >= waterHeight;
++                    if (Core::pass == Core::passCompose && level->version == TR::VER_TR1_PC &&
++                        instanceShade >= 0 && waterRoom == TR::NO_ROOM && (worldPickup || models[modelIndex].hasBakedVertexShades) &&
++                        modelLighting.draw(*mesh, range, min(instanceShade, int(FFPModelLighting::ShadeMax)),
++                                           worldPickup, submerged ? &WATER_TINT : NULL))
++                        continue;
++                    if (Core::pass == Core::passCompose &&
++                        (waterRoom != TR::NO_ROOM || submerged) &&
++                        FFPWorldLighting::drawModelTint(*mesh, range, roomLightingColors, WATER_TINT, *level, waterRoom))
++                        continue;
++                #endif
+                 mesh->render(range);
+             }
+         }
+@@ -1598,6 +1710,35 @@ struct MeshBuilder {
+         mesh->render(shadowBlob);
+     }
+ 
++#if defined(FFP) && defined(_GAPI_GL) && !defined(_GAPI_GLES)
++    void renderShadowBlob(float center) {
++        if (!mesh->vBuffer || !mesh->iBuffer)
++            return;
++
++        ubyte4 colors[8 * 2 + 1];
++        const Vertex *vertices = mesh->vBuffer + shadowBlob.vStart;
++        for (int i = 0; i < COUNT(colors); i++) {
++            const uint8 shade = uint8(lerp(center * 255.0f, 255.0f, vertices[i].color.x / 255.0f) + 0.5f);
++            colors[i] = ubyte4(shade, shade, shade, 255);
++        }
++
++        Core::validateRenderState();
++        glPushAttrib(GL_TEXTURE_BIT | GL_LIGHTING_BIT | GL_FOG_BIT);
++        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
++        glDisable(GL_TEXTURE_2D);
++        glDisable(GL_LIGHTING);
++        glDisable(GL_FOG);
++        mesh->bind(shadowBlob);
++        glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(colors[0]), colors);
++        GAPI::DIP(mesh, shadowBlob);
++        glPopClientAttrib();
++        glPopAttrib();
++
++        Core::stats.dips++;
++        Core::stats.tris += shadowBlob.iCount / 3;
++    }
++#endif
++
+     void renderQuad() {
+         mesh->render(quad);
+     }
+diff --git a/src/muzzle_flash_material.h b/src/muzzle_flash_material.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae860f74d6ff15124be24f5af7282c96a4671e96
+--- /dev/null
++++ b/src/muzzle_flash_material.h
+@@ -0,0 +1,78 @@
++#ifndef H_MUZZLE_FLASH_MATERIAL
++#define H_MUZZLE_FLASH_MATERIAL
++
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++
++namespace MuzzleFlashMaterial {
++    void draw(GAPI::Mesh &mesh, const MeshRange &range) {
++        const Vertex *vertices = mesh.vBuffer + range.vStart;
++        const Index *indices = mesh.iBuffer + range.iStart;
++        int vertexCount = 0;
++        for (int i = 0; i < range.iCount; ++i)
++            vertexCount = max(vertexCount, int(indices[i]) + 1);
++
++        // Match the FLASH shader's per-vertex factor. The two combiners restore the
++        // range above one while the texture's alpha goes through both unchanged.
++        const float diffuse = Core::active.material.x * (2.0f / 8.0f);
++        const float fadeByte = Core::active.material.w * (255.0f / 8.0f) + 0.5f;
++        Array<ubyte4> gain(0);
++        gain.resize(vertexCount);
++        for (int i = 0; i < vertexCount; ++i) {
++            const ubyte4 &c = vertices[i].color;
++            gain[i] = ubyte4(uint8(c.x * diffuse + fadeByte),
++                             uint8(c.y * diffuse + fadeByte),
++                             uint8(c.z * diffuse + fadeByte), 255);
++        }
++
++        Core::validateRenderState();
++        glPushAttrib(GL_TEXTURE_BIT | GL_LIGHTING_BIT | GL_FOG_BIT);
++        glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
++        glDisable(GL_LIGHTING);
++        glDisable(GL_FOG);
++
++        glActiveTexture(GL_TEXTURE0);
++        glEnable(GL_TEXTURE_2D);
++        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_PRIMARY_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, 4);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_TEXTURE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
++        glTexEnvi(GL_TEXTURE_ENV, GL_ALPHA_SCALE, 1);
++
++        glActiveTexture(GL_TEXTURE1);
++        glEnable(GL_TEXTURE_2D);
++        // A stage using PREVIOUS still needs a complete bound texture.
++        glBindTexture(GL_TEXTURE_2D, Core::whiteTex->ID);
++        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_REPLACE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_PREVIOUS);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, 2);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_REPLACE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_PREVIOUS);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
++        glTexEnvi(GL_TEXTURE_ENV, GL_ALPHA_SCALE, 1);
++
++        glClientActiveTexture(GL_TEXTURE1);
++        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
++        glClientActiveTexture(GL_TEXTURE0);
++        glActiveTexture(GL_TEXTURE0);
++        mesh.bind(range);
++        glEnableClientState(GL_COLOR_ARRAY);
++        glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(ubyte4), gain.items);
++        GAPI::DIP(&mesh, range);
++        Core::stats.dips++;
++        Core::stats.tris += range.iCount / 3;
++
++        glPopClientAttrib();
++        glPopAttrib();
++    }
++}
++
++#endif
++#endif
+diff --git a/src/objects.h b/src/objects.h
+index e038ee814680728cea583daeaf3af6a39c404072..e492be366e6ce3262f538104e8312803cd97a2c0 100644
+--- a/src/objects.h
++++ b/src/objects.h
+@@ -256,18 +256,16 @@ struct MuzzleFlash : Controller {
+ 
+             if (lightIndex > -1) {
+                 ASSERT(lightIndex + 1 < MAX_LIGHTS);
+-                Core::lightPos[lightIndex]   = lightPos;
+-                Core::lightColor[lightIndex] = lightColor;
++                Core::setLight(lightIndex, lightPos, lightColor, true);
+             } else {
+-                getRoom().addDynLight(owner->entity, lightPos, lightColor, true);
++                getRoom().addDynLight(owner->entity, lightPos, lightColor, true, true);
+             }
+ 
+         } else {
+             
+             if (lightIndex > -1) {
+                 ASSERT(lightIndex < MAX_LIGHTS);
+-                Core::lightPos[lightIndex]   = vec4(0);
+-                Core::lightColor[lightIndex] = vec4(0, 0, 0, 1);
++                Core::setLight(lightIndex, vec4(0), vec4(0, 0, 0, 1));
+             } else {
+                 getRoom().removeDynLight(owner->entity);
+             }
+@@ -292,9 +290,10 @@ struct MuzzleFlash : Controller {
+         game->setShader(Core::pass, Shader::FLASH, false, false);
+         Core::setMaterial(lum * alpha, 0.0f, 0.0f, alpha);
+         Core::setBasis(&b, 1);
++        const bool depthWrite = (Core::renderState & RS_DEPTH_WRITE) != 0;
+         Core::setDepthWrite(false);
+-        mesh->renderModel(level->extra.muzzleFlash);
+-        Core::setDepthWrite(true);
++        mesh->renderModel(level->extra.muzzleFlash, false, true);
++        Core::setDepthWrite(depthWrite);
+     }
+ };
+ 
+@@ -417,7 +416,8 @@ struct TrapLavaEmitter : Controller {
+ 
+             vec3 p = part.pos - Core::viewPos.xyz();
+ 
+-            mesh->addDynSprite(level->spriteSequences[-(spriteIndex + 1)].sStart + part.frame, short3(int16(p.x), int16(p.y), int16(p.z)), false, false, color, color);
++            const int sprite = level->spriteSequences[-(spriteIndex + 1)].sStart + part.frame;
++            mesh->addWorldSprite(sprite, short3(int16(p.x), int16(p.y), int16(p.z)), color, part.roomIndex, false);
+         }
+     }
+ };
+@@ -862,8 +862,45 @@ struct Drawbridge : Controller {
+ #define CRYSTAL_LIGHT_COLOR  vec4(0.1f, 0.1f, 3.0f, 1.0f / CRYSTAL_LIGHT_RADIUS)
+ #define CRYSTAL_CUBEMAP_SIZE 64
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++struct RoomReflectionMap {
++    Texture *faces[6] = {};
++
++    ~RoomReflectionMap() {
++        clear();
++    }
++
++    void clear() {
++        for (int i = 0; i < COUNT(faces); ++i) {
++            delete faces[i];
++            faces[i] = NULL;
++        }
++    }
++
++    void capture(IGame *game, int room, const vec3 &position, int size) {
++        if (!Core::support.environmentCapture || Core::support.VBO || faces[0])
++            return;
++
++        GAPI::Texture *const oldDiffuse = Core::active.textures[sDiffuse];
++        glPushAttrib(GL_TEXTURE_BIT);
++        glActiveTexture(GL_TEXTURE0);
++        for (int i = 0; i < COUNT(faces); ++i)
++            faces[i] = new Texture(size, size, 1, FMT_RGBA, OPT_TARGET);
++
++        game->renderEnvironment(room, position, faces, 1);
++        glPopAttrib();
++        Core::active.textures[sDiffuse] = oldDiffuse;
++        if (!Core::environmentCaptureComplete)
++            clear();
++    }
++};
++#endif
++
+ struct Crystal : Controller {
+     Texture *environment;
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    RoomReflectionMap roomReflection;
++#endif
+ 
+     Crystal(IGame *game, int entity) : Controller(game, entity), environment(NULL) {
+         activate();
+@@ -891,6 +928,25 @@ struct Crystal : Controller {
+ 
+     virtual void render(Frustum *frustum, MeshBuilder *mesh, Shader::Type type, bool caustics) {
+         Core::setMaterial(0.5, 0.5, 3.0, 0.0f); // 0.0f - use vertex normal as texcoord
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        if (!roomReflection.faces[0]) {
++            glPushAttrib(GL_LIGHTING_BIT);
++            glDisable(GL_LIGHTING);
++            Controller::render(frustum, mesh, type, caustics);
++            glPopAttrib();
++            return;
++        }
++
++        vec3 tint = Core::active.material.xyz();
++        if (Core::pass == Core::passCompose && (mesh->viewUnderwater || caustics))
++            tint *= WATER_TINT;
++        EnvironmentReflection::Material material(roomReflection.faces, tint, 8);
++        EnvironmentReflection::Material *const previous = mesh->environmentReflection;
++        mesh->environmentReflection = &material;
++        Controller::render(frustum, mesh, type, caustics);
++        mesh->environmentReflection = previous;
++        EnvironmentReflection::draw(material);
++    #else
+         GAPI::Texture *dtex = Core::active.textures[sDiffuse];
+         if (environment) {
+             environment->bind(sDiffuse);
+@@ -899,12 +955,16 @@ struct Crystal : Controller {
+         }
+         Controller::render(frustum, mesh, type, caustics);
+         if (dtex) dtex->bind(sDiffuse);
++    #endif
+     }
+ 
+     void bake() {
+         ASSERT(!environment);
+     #ifdef FFP
+-        return; // Pinedra: no cube map render targets in a GL 1.x driver
++        #if defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            roomReflection.capture(game, getRoomIndex(), pos - vec3(0, 512, 0), CRYSTAL_CUBEMAP_SIZE);
++        #endif
++        return;
+     #endif
+ 
+         uint32 opt = OPT_CUBEMAP | OPT_TARGET;
+@@ -1350,6 +1410,7 @@ struct Lightning : Controller {
+ struct MidasHand : Controller {
+     TR::Entity::Type invItem;
+     bool interaction;
++    bool actionDown[MAX_PLAYERS] = {};
+ 
+     MidasHand(IGame *game, int entity) : Controller(game, entity), invItem(TR::Entity::NONE), interaction(false) {
+         activate();
+@@ -1357,7 +1418,11 @@ struct MidasHand : Controller {
+ 
+     virtual void update() {
+         Character *lara = (Character*)game->getLara(pos);
+-        
++        const int player = lara == game->getLara(0) ? 0 : 1;
++        const bool actionPressed = Input::state[player][cAction] && !actionDown[player];
++        for (int i = 0; i < MAX_PLAYERS; ++i)
++            actionDown[i] = Input::state[i][cAction];
++
+         if (lara->health <= 0.0f || lara->stand != Character::STAND_GROUND || lara->getRoomIndex() != getRoomIndex())
+             return;
+ 
+@@ -1380,8 +1445,14 @@ struct MidasHand : Controller {
+                 } else
+                     game->playSound(TR::SND_NO, pos, Sound::PAN); // uncompatible item
+                 invItem = TR::Entity::NONE;
+-            } else if (Input::state[0][cAction] && !game->invChooseKey(0, getEntity().type)) // TODO: add callback for useItem // TODO: player[1]
+-                game->playSound(TR::SND_NO, pos, Sound::PAN); // no compatible items in inventory
++            } else if (actionPressed) {
++                const vec2 &stick = Input::joy[Core::settings.controls[player].joyIndex].L;
++                // Match Lara's forward-stick threshold while standing at a ledge.
++                const bool forward = Input::state[player][cUp] ||
++                                     (stick.y <= -0.5f && -stick.y > fabsf(stick.x));
++                if (!forward && !game->invChooseKey(player, getEntity().type))
++                    game->playSound(TR::SND_NO, pos, Sound::PAN);
++            }
+         }
+     }
+ };
+diff --git a/src/platform/sdl2/evdev_second_pad.h b/src/platform/sdl2/evdev_second_pad.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1ebe40bc6636b418670de6f87f57cdd7c043cec
+--- /dev/null
++++ b/src/platform/sdl2/evdev_second_pad.h
+@@ -0,0 +1,290 @@
++#ifndef OPENLARA_EVDEV_SECOND_PAD_H
++#define OPENLARA_EVDEV_SECOND_PAD_H
++
++#if defined(__linux__) && SDL_VERSION_ATLEAST(2, 24, 0)
++
++#include <dirent.h>
++#include <fcntl.h>
++#include <linux/input.h>
++#include <sys/ioctl.h>
++
++#define OPENLARA_EVDEV_SECOND_PAD 1
++
++// This M30 Bluetooth controller uses the Microsoft HID layout. The Pinedra SDL
++// bridge continues to own player one's input and any ordinary SDL devices.
++class EvdevSecondPad {
++    enum Axis { X, Y, HAT_X, HAT_Y, DUCK, DASH, AXIS_COUNT };
++    enum { DUCK_BIT = SDL_CONTROLLER_BUTTON_MAX, DASH_BIT };
++
++    struct KeyBits {
++        unsigned long bits[(KEY_MAX + 1 + sizeof(unsigned long) * 8 - 1) / (sizeof(unsigned long) * 8)];
++
++        bool has(unsigned code) const {
++            const unsigned width = sizeof(bits[0]) * 8;
++            return (bits[code / width] & (1UL << (code % width))) != 0;
++        }
++    };
++
++    const char *name;
++    int fd;
++    int slot;
++    SDL_JoystickID instance;
++    Uint32 lastSearch;
++    Uint32 lastPoll;
++    bool searched;
++    bool haveBaseline;
++    uint32 published;
++    uint32 suppressed;
++    bool lastAmbiguous;
++
++    static bool sample(int fd, KeyBits &keys, input_absinfo (&axes)[AXIS_COUNT]) {
++        static const unsigned codes[AXIS_COUNT] = { ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y, ABS_Z, ABS_RZ };
++        if (ioctl(fd, EVIOCGKEY(sizeof(keys.bits)), keys.bits) < 0)
++            return false;
++        for (int i = 0; i < AXIS_COUNT; ++i) {
++            if (ioctl(fd, EVIOCGABS(codes[i]), &axes[i]) < 0) {
++                // The d-pad is on X/Y. The optional hat accommodates controllers
++                // whose saved directional mode also reports hat events.
++                if (i != HAT_X && i != HAT_Y)
++                    return false;
++                axes[i] = input_absinfo{};
++            }
++        }
++        return true;
++    }
++
++    static int direction(const input_absinfo &axis) {
++        const int range = axis.maximum - axis.minimum;
++        if (range <= 0)
++            return 0;
++        const int middle = axis.minimum + (range + 1) / 2;
++        const int deadZone = max(range / 4, axis.flat);
++        return axis.value < middle - deadZone ? -1 : axis.value > middle + deadZone ? 1 : 0;
++    }
++
++    static bool pressed(const input_absinfo &axis) {
++        const int range = axis.maximum - axis.minimum;
++        return range > 0 && axis.value > axis.minimum + range / 2;
++    }
++
++    static uint32 decode(const KeyBits &keys, const input_absinfo (&axes)[AXIS_COUNT]) {
++        static const struct {
++            unsigned linuxCode;
++            SDL_GameControllerButton button;
++        } keyMap[] = {
++            { BTN_SOUTH, SDL_CONTROLLER_BUTTON_A },
++            { BTN_EAST, SDL_CONTROLLER_BUTTON_B },
++            { BTN_C, SDL_CONTROLLER_BUTTON_X },
++            { BTN_NORTH, SDL_CONTROLLER_BUTTON_Y },
++            { BTN_WEST, SDL_CONTROLLER_BUTTON_LEFTSHOULDER },
++            { BTN_Z, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER },
++            { BTN_TL, SDL_CONTROLLER_BUTTON_BACK },
++            { BTN_TR, SDL_CONTROLLER_BUTTON_START }
++        };
++
++        uint32 state = 0;
++        for (const auto &key : keyMap)
++            if (keys.has(key.linuxCode))
++                state |= 1u << key.button;
++
++        int x = direction(axes[X]);
++        int y = direction(axes[Y]);
++        if (!x) x = direction(axes[HAT_X]);
++        if (!y) y = direction(axes[HAT_Y]);
++        if (x < 0) state |= 1u << SDL_CONTROLLER_BUTTON_DPAD_LEFT;
++        if (x > 0) state |= 1u << SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
++        if (y < 0) state |= 1u << SDL_CONTROLLER_BUTTON_DPAD_UP;
++        if (y > 0) state |= 1u << SDL_CONTROLLER_BUTTON_DPAD_DOWN;
++        if (pressed(axes[DUCK])) state |= 1u << DUCK_BIT;
++        if (pressed(axes[DASH])) state |= 1u << DASH_BIT;
++        return state;
++    }
++
++    int findDevice() {
++        const char *devices = "/dev/input";
++        DIR *dir = opendir(devices);
++        if (!dir)
++            return -1;
++
++        int found = -1;
++        bool ambiguous = false;
++        while (const dirent *ent = readdir(dir)) {
++            if (strncmp(ent->d_name, "event", 5) != 0)
++                continue;
++            char path[64];
++            const int size = snprintf(path, sizeof(path), "%s/%s", devices, ent->d_name);
++            if (size < 0 || size >= int(sizeof(path)))
++                continue;
++            const int candidate = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++            if (candidate < 0)
++                continue;
++
++            char deviceName[128] = {};
++            input_id id = {};
++            KeyBits supported = {};
++            KeyBits keys = {};
++            input_absinfo axes[AXIS_COUNT] = {};
++            const bool matches =
++                ioctl(candidate, EVIOCGNAME(sizeof(deviceName) - 1), deviceName) >= 0 &&
++                strcmp(name, deviceName) == 0 &&
++                ioctl(candidate, EVIOCGID, &id) == 0 &&
++                id.bustype == BUS_BLUETOOTH && id.vendor == 0x045e && id.product == 0x02e0 &&
++                ioctl(candidate, EVIOCGBIT(EV_KEY, sizeof(supported.bits)), supported.bits) >= 0 &&
++                supported.has(BTN_SOUTH) && supported.has(BTN_TR) &&
++                sample(candidate, keys, axes);
++
++            if (!matches) {
++                close(candidate);
++                continue;
++            }
++            if (found >= 0) {
++                close(candidate);
++                close(found);
++                found = -1;
++                ambiguous = true;
++                break;
++            }
++            found = candidate;
++        }
++        closedir(dir);
++
++        if (ambiguous && !lastAmbiguous)
++            LOG("OPENLARA_P2_AMBIGUOUS name=%s\n", name);
++        lastAmbiguous = ambiguous;
++        return found;
++    }
++
++    static void detach(SDL_JoystickID id) {
++        if (id < 0)
++            return;
++        for (int i = 0; i < SDL_NumJoysticks(); ++i) {
++            if (SDL_JoystickGetDeviceInstanceID(i) == id) {
++                SDL_JoystickDetachVirtual(i);
++                break;
++            }
++        }
++        joyRemove(id);
++    }
++
++    bool attach(int playerSlot) {
++        SDL_VirtualJoystickDesc desc = {};
++        desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
++        desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
++        desc.naxes = SDL_CONTROLLER_AXIS_MAX;
++        desc.nbuttons = SDL_CONTROLLER_BUTTON_MAX;
++        desc.axis_mask = (1u << SDL_CONTROLLER_AXIS_MAX) - 1u;
++        desc.button_mask = (1u << SDL_CONTROLLER_BUTTON_MAX) - 1u;
++        desc.name = "OpenLara M30 second pad";
++        const int index = SDL_JoystickAttachVirtualEx(&desc);
++        if (index < 0)
++            return false;
++
++        instance = SDL_JoystickGetDeviceInstanceID(index);
++        if (instance < 0) {
++            SDL_JoystickDetachVirtual(index);
++            return false;
++        }
++        joyAdd(index, playerSlot);
++        slot = joyGetIndex(instance);
++        if (slot != playerSlot || !sdl_controllers[slot])
++            return false;
++
++        SDL_Joystick *joy = sdl_joysticks[slot];
++        if (SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_JOYSTICK_AXIS_MIN) != 0 ||
++            SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, SDL_JOYSTICK_AXIS_MIN) != 0)
++            return false;
++        SDL_JoystickUpdate();
++        return true;
++    }
++
++    bool publish(uint32 state) {
++        SDL_Joystick *joy = sdl_joysticks[slot];
++        const uint32 changed = state ^ published;
++        for (int i = 0; i < SDL_CONTROLLER_BUTTON_MAX; ++i) {
++            if ((changed & (1u << i)) &&
++                SDL_JoystickSetVirtualButton(joy, i, state & (1u << i) ? SDL_PRESSED : SDL_RELEASED) != 0)
++                return false;
++        }
++        if ((changed & (1u << DUCK_BIT)) &&
++            SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_TRIGGERLEFT,
++                                       state & (1u << DUCK_BIT) ? SDL_JOYSTICK_AXIS_MAX : SDL_JOYSTICK_AXIS_MIN) != 0)
++            return false;
++        if ((changed & (1u << DASH_BIT)) &&
++            SDL_JoystickSetVirtualAxis(joy, SDL_CONTROLLER_AXIS_TRIGGERRIGHT,
++                                       state & (1u << DASH_BIT) ? SDL_JOYSTICK_AXIS_MAX : SDL_JOYSTICK_AXIS_MIN) != 0)
++            return false;
++        SDL_JoystickUpdate();
++        published = state;
++        return true;
++    }
++
++public:
++    EvdevSecondPad() : name(getenv("PND_OPENLARA_P2_NAME")), fd(-1), slot(-1), instance(-1),
++                       lastSearch(0), lastPoll(0), searched(false), haveBaseline(false),
++                       published(0), suppressed(0), lastAmbiguous(false) {}
++
++    void shutdown() {
++        if (fd < 0)
++            return;
++        close(fd);
++        fd = -1;
++        detach(instance);
++        instance = -1;
++        slot = -1;
++        published = suppressed = 0;
++        haveBaseline = false;
++        LOG("OPENLARA_P2_RELEASED\n");
++    }
++
++    void update() {
++        if (!name || !*name || Core::settings.version == SETTINGS_READING)
++            return;
++
++        const int wanted = Core::settings.controls[1].joyIndex;
++        const bool separate = wanted < MAX_JOYS && wanted != Core::settings.controls[0].joyIndex;
++        if (fd >= 0 && (!separate || slot != wanted || joyGetIndex(instance) != slot || !osJoyReady(slot)))
++            shutdown();
++
++        const Uint32 now = SDL_GetTicks();
++        if (fd < 0) {
++            if (!separate || sdl_ids[wanted] >= 0 || (searched && now - lastSearch < 1000))
++                return;
++            lastSearch = now;
++            searched = true;
++            fd = findDevice();
++            if (fd < 0)
++                return;
++            if (!attach(wanted)) {
++                LOG("OPENLARA_P2_ATTACH_FAILED name=%s slot=%d SDL=%s\n", name, wanted, SDL_GetError());
++                shutdown();
++                return;
++            }
++            LOG("OPENLARA_P2_ATTACHED name=%s slot=%d instance=%d\n", name, slot, int(instance));
++        }
++        if (haveBaseline && now - lastPoll < 8)
++            return;
++        lastPoll = now;
++
++        KeyBits keys = {};
++        input_absinfo axes[AXIS_COUNT] = {};
++        if (!sample(fd, keys, axes)) {
++            shutdown();
++            return;
++        }
++
++        const uint32 raw = decode(keys, axes);
++        if (!haveBaseline) {
++            // Require a release before a held button can turn into a fresh press
++            // on hotplug, in particular Start's join/leave edge.
++            suppressed = raw;
++            haveBaseline = true;
++        }
++        suppressed &= raw;
++        const uint32 ready = raw & ~suppressed;
++        if (ready != published && !publish(ready))
++            shutdown();
++    }
++};
++
++#endif
++#endif
+diff --git a/src/platform/sdl2/main.cpp b/src/platform/sdl2/main.cpp
+index a856b944c7b3515f2bbbffec7690057530779bb9..33621da5e21317398d08f572d71a50a2e2d5547b 100644
+--- a/src/platform/sdl2/main.cpp
++++ b/src/platform/sdl2/main.cpp
+@@ -98,10 +98,16 @@ SDL_DisplayMode sdl_displaymode;
+ 
+ bool fullscreen;
+ 
+-vec2 joyL, joyR;
++struct StickAxes {
++    vec2 left;
++    vec2 right;
++};
++
++StickAxes sdl_sticks[MAX_JOYS];
+ 
+ bool osJoyReady(int index) {
+-    return index == 0; // TODO
++    return index >= 0 && index < MAX_JOYS && sdl_ids[index] >= 0 &&
++           sdl_joysticks[index] && SDL_JoystickGetAttached(sdl_joysticks[index]);
+ }
+ 
+ void osJoyVibrate(int index, float L, float R) {
+@@ -249,13 +255,14 @@ int joyGetIndex(SDL_JoystickID id) {
+ 
+ // a device SDL lists (its index there) into the first free slot; one that has a slot keeps it
+ // (a game controller is announced twice, as a controller and as a joystick)
+-void joyAdd(int index) {
+-    int i;
++void joyAdd(int index, int slot = -1) {
++    int i = slot;
+     SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(index);
+     if (id < 0 || joyGetIndex(id) >= 0)
+         return;
+-    for (i = 0; i < MAX_JOYS && sdl_ids[i] >= 0; i++);
+-    if (i == MAX_JOYS)
++    if (i < 0)
++        for (i = 0; i < MAX_JOYS && sdl_ids[i] >= 0; i++);
++    if (i >= MAX_JOYS || sdl_ids[i] >= 0)
+         return;
+     sdl_controllers[i] = NULL;
+     sdl_joysticks[i] = NULL;
+@@ -278,6 +285,11 @@ void joyAdd(int index) {
+     sdl_numjoysticks++;
+ }
+ 
++static void clearJoySlot(int index) {
++    sdl_sticks[index].left = sdl_sticks[index].right = vec2(0.0f);
++    Input::resetJoy(index);
++}
++
+ void joyRemove(Sint32 instanceID) {
+     int i = joyGetIndex(instanceID);
+     if (i < 0)
+@@ -296,18 +308,20 @@ void joyRemove(Sint32 instanceID) {
+     sdl_haptics[i] = NULL;
+     sdl_ids[i] = -1;
+     sdl_numjoysticks--;
+-    Input::reset();
++    clearJoySlot(i);
+ }
+ 
++#include "evdev_second_pad.h"
++
+ bool inputInit() {
+     int index, n;
+-    joyL = joyR = vec2(0);
+     sdl_numjoysticks = sdl_numcontrollers = 0;
+     for (index = 0; index < MAX_JOYS; index++) {
+         sdl_joysticks[index] = NULL;
+         sdl_controllers[index] = NULL;
+         sdl_haptics[index] = NULL;
+         sdl_ids[index] = -1;
++        clearJoySlot(index);
+     }
+     n = SDL_NumJoysticks();
+     for (index = 0; index < n; index++)
+@@ -392,22 +406,29 @@ void inputUpdate() {
+             case SDL_CONTROLLERAXISMOTION: {
+                 joyIndex = joyGetIndex(event.caxis.which);
+                 if (joyIndex < 0) break;
++                StickAxes &sticks = sdl_sticks[joyIndex];
+                 switch (event.caxis.axis) {
+                     case SDL_CONTROLLER_AXIS_LEFTX:
+-                        joyL.x = joyAxisValue(event.caxis.value);
++                        sticks.left.x = joyAxisValue(event.caxis.value);
+                         break;
+                     case SDL_CONTROLLER_AXIS_LEFTY:
+-                        joyL.y = joyAxisValue(event.caxis.value);
++                        sticks.left.y = joyAxisValue(event.caxis.value);
+                         break;
+                     case SDL_CONTROLLER_AXIS_RIGHTX:
+-                        joyR.x = joyAxisValue(event.caxis.value);
++                        sticks.right.x = joyAxisValue(event.caxis.value);
+                         break;
+                     case SDL_CONTROLLER_AXIS_RIGHTY:
+-                        joyR.y = joyAxisValue(event.caxis.value);
++                        sticks.right.y = joyAxisValue(event.caxis.value);
++                        break;
++                    case SDL_CONTROLLER_AXIS_TRIGGERLEFT:
++                        Input::setJoyPos(joyIndex, jkLT, vec2(max(0, int(event.caxis.value)) / 32767.0f, 0.0f));
++                        break;
++                    case SDL_CONTROLLER_AXIS_TRIGGERRIGHT:
++                        Input::setJoyPos(joyIndex, jkRT, vec2(max(0, int(event.caxis.value)) / 32767.0f, 0.0f));
+                         break;
+                 }
+-                Input::setJoyPos(joyIndex, jkL, joyDir(joyL));
+-                Input::setJoyPos(joyIndex, jkR, joyDir(joyR));
++                Input::setJoyPos(joyIndex, jkL, joyDir(sticks.left));
++                Input::setJoyPos(joyIndex, jkR, joyDir(sticks.right));
+                 break;
+             }
+ 
+@@ -463,17 +484,15 @@ void inputUpdate() {
+                     case SDL_JOYAXISMOTION: {
+                         joyIndex = joyGetIndex(event.jaxis.which);
+                         if (joyIndex < 0) break;
+-                        switch (event.jaxis.axis)
+-                        {
+-                            // In the classic joystick interface we know what axis changed by it's number,
+-                            // they have no names like on the fancy GameController interface. 
+-                            case 0: joyL.x = joyAxisValue(event.jaxis.value); break;
+-                            case 1: joyL.y = joyAxisValue(event.jaxis.value); break;
+-                            case 2: joyR.x = joyAxisValue(event.jaxis.value); break;
+-                            case 3: joyR.y = joyAxisValue(event.jaxis.value); break;
++                        StickAxes &sticks = sdl_sticks[joyIndex];
++                        switch (event.jaxis.axis) {
++                            case 0: sticks.left.x = joyAxisValue(event.jaxis.value); break;
++                            case 1: sticks.left.y = joyAxisValue(event.jaxis.value); break;
++                            case 2: sticks.right.x = joyAxisValue(event.jaxis.value); break;
++                            case 3: sticks.right.y = joyAxisValue(event.jaxis.value); break;
+                         }
+-                        Input::setJoyPos(joyIndex, jkL, joyDir(joyL));
+-                        Input::setJoyPos(joyIndex, jkR, joyDir(joyR));
++                        Input::setJoyPos(joyIndex, jkL, joyDir(sticks.left));
++                        Input::setJoyPos(joyIndex, jkR, joyDir(sticks.right));
+                         break;
+                     }
+ 
+@@ -615,7 +634,13 @@ int main(int argc, char **argv) {
+ 
+     Game::init(lvlName);
+ 
++#ifdef OPENLARA_EVDEV_SECOND_PAD
++    EvdevSecondPad secondPad;
++#endif
+     while (!Core::isQuit) {
++#ifdef OPENLARA_EVDEV_SECOND_PAD
++        secondPad.update();
++#endif
+         inputUpdate();
+ 
+         if (Game::update()) {
+@@ -625,6 +650,9 @@ int main(int argc, char **argv) {
+         }
+     };
+ 
++#ifdef OPENLARA_EVDEV_SECOND_PAD
++    secondPad.shutdown();
++#endif
+     sndFree();
+     Game::deinit();
+ 
+diff --git a/src/sound.h b/src/sound.h
+index 470751a741882f8d886c8d97f5da10a909e6646b..50bc8717e5014d8f78ff471ae00bfc4092831a47 100644
+--- a/src/sound.h
++++ b/src/sound.h
+@@ -1,6 +1,7 @@
+ #ifndef H_SOUND
+ #define H_SOUND
+ 
++
+ #ifdef _OS_TNS
+     #define NO_SOUND
+ #endif
+@@ -869,6 +870,8 @@ namespace Sound {
+         MUSIC           = 16,
+         FLIPPED         = 32,
+         UNFLIPPED       = 64,
++        LARA_MOVEMENT      = 128,
++        NPC_QUIET_MOVEMENT = 256,
+     };
+ 
+     bool flipped;
+@@ -1030,12 +1033,16 @@ namespace Sound {
+             }
+ 
+         // apply volume
+-            #define VOL_CONV(x) (1.0f - sqrtf(1.0f - x * x));
++            const bool laraMovement = (flags & LARA_MOVEMENT) != 0;
++            const auto volumeToAmplitude = [laraMovement](float value) {
++                const float amplitude = 1.0f - sqrtf(1.0f - value * value);
++                return laraMovement ? min(1.0f, amplitude * 2.0f) : amplitude;
++            };
+ 
+             float m = ((flags & MUSIC) ? Core::settings.audio.music : Core::settings.audio.sound) / float(SND_MAX_VOLUME);
+             float v = volume * m;
+             vec2 pan = getPan();
+-            vec2 vol = pan * VOL_CONV(v);
++            vec2 vol = pan * volumeToAmplitude(v);
+             for (int j = 0; j < i; j++)
+             {
+                 if (volumeDelta != 0.0f) // increase / decrease channel volume
+@@ -1054,13 +1061,12 @@ namespace Sound {
+                     }
+ 
+                     v   = volume * m;
+-                    vol = pan * VOL_CONV(v);
++                    vol = pan * volumeToAmplitude(v);
+                 }
+ 
+                 frames[j].L = int(frames[j].L * vol.x);
+                 frames[j].R = int(frames[j].R * vol.y);
+             }
+-            #undef VOL_CONV
+ 
+             return true;
+         }
+@@ -1155,12 +1161,15 @@ namespace Sound {
+             memset(buffer, 0, sizeof(Frame) * bufSize);
+             channels[i]->render(buffer, (int(count * channels[i]->pitch) + 3) / 4 * 4);
+ 
++            // The quiet NPC recordings have headroom above their authored gain.
++            // Apply the lift in the wide mixer before its final output clamp.
++            const int gain = (channels[i]->flags & NPC_QUIET_MOVEMENT) ? 2 : 1;
+             if (channels[i]->pitch == 1.0f) { // no pitch
+ 
+                 for (int j = 0; j < count; j++)
+                 {
+-                    result[j].L += buffer[j].L;
+-                    result[j].R += buffer[j].R;
++                    result[j].L += gain * buffer[j].L;
++                    result[j].R += gain * buffer[j].R;
+                 }
+ 
+             } else { // has pitch (interpolate values for smooth wave)
+@@ -1174,8 +1183,8 @@ namespace Sound {
+                     Frame &a = buffer[idxA];
+                     Frame &b = buffer[idxB];
+ 
+-                    result[j].L += a.L + ((b.L - a.L) * st >> DSP_SCALE_BIT);
+-                    result[j].R += a.R + ((b.R - a.R) * st >> DSP_SCALE_BIT);
++                    result[j].L += gain * (a.L + ((b.L - a.L) * st >> DSP_SCALE_BIT));
++                    result[j].R += gain * (a.R + ((b.R - a.R) * st >> DSP_SCALE_BIT));
+                 }
+ 
+             }
+diff --git a/src/texture.h b/src/texture.h
+index 1033297d6d5a090f6b72da9d29c0a6554780bce1..4eeaadc0eeb0e7558a4dbc2f8fc842906c4654e2 100644
+--- a/src/texture.h
++++ b/src/texture.h
+@@ -64,6 +64,26 @@ struct Texture : GAPI::Texture {
+         }
+     #endif
+ 
++#if defined(SPLIT_BY_TILE) && defined(_GAPI_GL)
++    void setFilterQuality(int value) {
++        if (!(opt & OPT_PROXY)) {
++            GAPI::Texture::setFilterQuality(value);
++            return;
++        }
++
++        GLint previousBinding = 0;
++        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousBinding);
++        GAPI::Texture *previousTexture = Core::active.textures[sDiffuse];
++        for (Texture *tile : tiles) {
++            if (!tile)
++                break;
++            tile->setFilterQuality(value);
++        }
++        glBindTexture(GL_TEXTURE_2D, previousBinding);
++        Core::active.textures[sDiffuse] = previousTexture;
++    }
++#endif
++
+ #if defined(_DEBUG) && defined(_OS_WIN) && defined(_GAPI_GL)
+     void dump(const char *fileName) {
+         bind(0);
+diff --git a/src/ui.h b/src/ui.h
+index 8faa8936336bfd8e6301065724aa2602c9666339..bccb944c3af077088a449ca5f773230cb10aad29 100644
+--- a/src/ui.h
++++ b/src/ui.h
+@@ -779,9 +779,14 @@ namespace UI {
+     }
+ 
+     void setupInventoryShading(vec3 offset) {
++    #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        // Fixed-function draws use the caller's camera to transform items and lights.
++        Core::mLightProj = GAPI::perspective(1.0f, 1.0f, 1.0f, 2.0f, 0.0f);
++    #else
+         Core::mView.identity();
+         Core::mProj = GAPI::perspective(1.0f, 1.0f, 1.0f, 2.0f, 0.0f);
+         Core::mLightProj = Core::mProj * Core::mView;
++    #endif
+ 
+         game->setShader(Core::passCompose, Shader::ENTITY, false, false);
+         Core::setMaterial(1.0f, 0.0f, 0.0f, 1.0f);

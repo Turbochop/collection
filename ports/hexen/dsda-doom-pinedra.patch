@@ -1,0 +1,88 @@
+diff --git a/prboom2/src/dsda/mapinfo/hexen.c b/prboom2/src/dsda/mapinfo/hexen.c
+index a79036d..edb3deb 100644
+--- a/prboom2/src/dsda/mapinfo/hexen.c
++++ b/prboom2/src/dsda/mapinfo/hexen.c
+@@ -248,6 +248,12 @@ int dsda_HexenMusicIndexToLumpNum(int* lump, int music_index) {
+ 
+   lump_name = dsda_SndInfoMapSongLumpName(music_index);
+ 
++  // Pinedra: the title's song is no map's and has no line in SNDINFO; without this it was lump 0
++  // (8 bytes of a marker), "Error loading song", and a silent title. By its own name, as the
++  // songs behind it in the list (the engine's later versions do the same).
++  if (!*lump_name && music_index == hexen_mus_hexen)
++    lump_name = S_music[music_index].name;
++
+   if (!*lump_name)
+     *lump = 0;
+   else
+diff --git a/prboom2/src/dsda/settings.c b/prboom2/src/dsda/settings.c
+index 6fcc0a4..4633c09 100644
+--- a/prboom2/src/dsda/settings.c
++++ b/prboom2/src/dsda/settings.c
+@@ -271,7 +271,10 @@ dboolean dsda_RenderWipeScreen(void) {
+ }
+ 
+ dboolean dsda_PendingSkipWipe(void) {
+-  return dsda_skip_next_wipe || !dsda_RenderWipeScreen();
++  // Pinedra: as dsda_SkipWipe, no wipe in Hexen: the screens for one are not captured either. They
++  // were (two screen-sized textures at each change of scene), and as the wipe never ran its end,
++  // which deletes them, never came: Hexen's title demos ran out of texture memory overnight
++  return dsda_skip_next_wipe || !dsda_RenderWipeScreen() || hexen;
+ }
+ 
+ dboolean dsda_SkipWipe(void) {
+diff --git a/prboom2/src/gl_main.c b/prboom2/src/gl_main.c
+index eb25433..3191c65 100644
+--- a/prboom2/src/gl_main.c
++++ b/prboom2/src/gl_main.c
+@@ -1277,8 +1277,11 @@ void gld_StartDrawScene(void)
+     }
+   }
+ 
+-  // elim - Always enabled (when supported) for upscaling with GL exclusive disabled
+-  SceneInTexture = gl_ext_framebuffer_object;
++  // Pinedra: the scene goes through a texture only while an effect needs it (the black and
++  // white of invulnerability), as in PrBoom+. Drawn into a texture always and copied to the
++  // window from there, every frame cost the GPU a second pass over the whole screen; the
++  // window is the size drawn at here, so nothing is to be scaled.
++  SceneInTexture = gl_ext_framebuffer_object && (invul_method & INVUL_BW);
+ 
+   // Vortex: Set FBO object
+   if (SceneInTexture)
+diff --git a/prboom2/src/gl_shader.c b/prboom2/src/gl_shader.c
+index 6f79cb2..4c457b3 100644
+--- a/prboom2/src/gl_shader.c
++++ b/prboom2/src/gl_shader.c
+@@ -337,7 +337,8 @@ void glsl_SetFuzzShaderActive()
+ 
+ void glsl_SetFuzzShaderInactive()
+ {
+-  if (active_shader == sh_fuzz)
++  // without shaders both are NULL: nothing to turn off, and no function to call
++  if (sh_fuzz && active_shader == sh_fuzz)
+   {
+     if (V_IsWorldLightmodeIndexed())
+     {
+diff --git a/prboom2/src/m_menu.c b/prboom2/src/m_menu.c
+index a7daf9b..cd7f25a 100644
+--- a/prboom2/src/m_menu.c
++++ b/prboom2/src/m_menu.c
+@@ -3853,6 +3853,18 @@ dboolean M_Responder (event_t* ev) {
+   // Take care of any messages that need input
+ 
+   if (messageToPrint && ch != MENU_NULL) {
++    // Pinedra: a question's answer from the gamepad, as in the Doom port (a player could not quit
++    // the game; the question wants the key Y): the runtime's layer presses Enter for A (after the use
++    // key: space) and Backspace for B, so Enter answers yes and Backspace no, and space and the use key
++    // leave the question up (space answered no and came first)
++    if (messageNeedsInput == true) {
++      if (action == MENU_ENTER)
++        ch = 'y';
++      else if (action == MENU_BACKSPACE)
++        ch = 'n';
++      else if (ch == ' ' || dsda_InputActivated(dsda_input_use))
++        return true;
++    }
+     if (messageNeedsInput == true &&
+         !(ch == ' ' || ch == 'n' || ch == 'y' || ch == KEYD_ESCAPE)) // phares
+       return false;

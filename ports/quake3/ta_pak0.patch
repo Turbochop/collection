@@ -1,0 +1,15 @@
+diff --git a/code/qcommon/files.c b/code/qcommon/files.c
+index b3b9f1e9..72b293b6 100644
+--- a/code/qcommon/files.c
++++ b/code/qcommon/files.c
+@@ -3735,7 +3735,9 @@ static void FS_CheckPak0( void )
+ 		Com_Error(ERR_FATAL, "%s", errorText);
+ 	}
+ 
+-	if(!com_standalone->integer && (foundTA & ((1<<NUM_TA_PAKS)-1)) != ((1<<NUM_TA_PAKS)-1)
++	// Pinedra: Team Arena with its pak0.pk3 alone (Steam's copy has no pak1-3 of the point
++	// release, whose game code the native libraries replace)
++	if(!com_standalone->integer && !(foundTA & 1)
+ 			&& (!Q_stricmp(fs_gamedirvar->string, BASETA) || !Q_stricmp(fs_basegame->string, BASETA)))
+ 	{
+ 		char errorText[MAX_STRING_CHARS] = "";

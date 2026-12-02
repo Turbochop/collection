@@ -1,0 +1,94 @@
+--- a/code/client/cl_main.c
++++ b/code/client/cl_main.c
+@@ -2182,6 +2182,28 @@
+ #ifdef USE_HTTP
+ /*
+ =================
++CL_HTTP_DownloadFailed
++
++The server's download site failed (no answer, or not the file): the downloads go through the
++server's own connection instead, for which the client connects again (an HTTP download has it
++disconnected), and that server's site is left out until another server's fails
++=================
++*/
++static netadr_t clHttpFailedAdr;
++
++void CL_HTTP_DownloadFailed( void ) {
++	if ( clc.download ) {
++		FS_FCloseFile( clc.download );
++		clc.download = 0;
++	}
++	clc.httpUsed = qfalse;
++	clHttpFailedAdr = clc.serverAddress;
++	Com_Printf( "Downloading through the server instead\n" );
++	CL_Reconnect_f();
++}
++
++/*
++=================
+ CL_BeginHttpDownload
+ =================
+ */
+@@ -2194,8 +2216,10 @@
+ 
+ 	Com_Printf("URL: %s\n", remoteURL);
+ 
+-	CL_HTTP_BeginDownload(remoteURL);
++	// the URL kept first: remoteURL is va()'s, which CL_HTTP_BeginDownload takes again (the
++	// error message showed the user agent as the URL)
+ 	Q_strncpyz(clc.downloadURL, remoteURL, sizeof(clc.downloadURL));
++	CL_HTTP_BeginDownload(clc.downloadURL);
+ 
+ 	clc.download = FS_BaseDir_FOpenFileWrite_HomeData(clc.downloadTempName);
+ 	if(!clc.download) {
+@@ -2265,7 +2289,12 @@
+ 		else
+ 			s = localName + strlen(localName); // point at the nul byte
+ #ifdef USE_HTTP
+-		if(!(cl_allowDownload->integer & DLF_NO_REDIRECT)) {
++		if(NET_CompareAdr(clc.serverAddress, clHttpFailedAdr)) {
++			Com_Printf("WARNING: the server's download site "
++				"failed before, downloading through the "
++				"server\n");
++		}
++		else if(!(cl_allowDownload->integer & DLF_NO_REDIRECT)) {
+ 			if(clc.sv_allowDownload & DLF_NO_REDIRECT) {
+ 				Com_Printf("WARNING: server does not "
+ 					"allow download redirection "
+--- a/code/client/cl_http.h
++++ b/code/client/cl_http.h
+@@ -30,5 +30,6 @@
+ void CL_HTTP_Shutdown( void );
+ void CL_HTTP_BeginDownload( const char *remoteURL );
+ qboolean CL_HTTP_PerformDownload( void );
++void CL_HTTP_DownloadFailed( void );
+ 
+ #endif	// __CL_HTTP_H__
+--- a/code/client/cl_http_curl.c
++++ b/code/client/cl_http_curl.c
+@@ -301,6 +301,12 @@
+ 	qcurl_easy_setopt_warn(downloadCURL, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+ #endif
+ 	qcurl_easy_setopt_warn(downloadCURL, CURLOPT_BUFFERSIZE, CURL_MAX_READ_SIZE);
++	// a download site that does not answer within 6 s, or sends less than a byte a second for
++	// 20 s, fails, and the download goes through the server itself (CL_HTTP_DownloadFailed);
++	// without these a dead site held the client for libcurl's 300 s, then dropped it
++	qcurl_easy_setopt_warn(downloadCURL, CURLOPT_CONNECTTIMEOUT, 6L);
++	qcurl_easy_setopt_warn(downloadCURL, CURLOPT_LOW_SPEED_LIMIT, 1L);
++	qcurl_easy_setopt_warn(downloadCURL, CURLOPT_LOW_SPEED_TIME, 20L);
+ 	// the certificate authorities for https, which the MiSTer's libcurl has none of (CAfile none,
+ 	// an empty /etc/ssl/certs): CURL_CA_BUNDLE, as the curl tool takes it (run.sh: Downloader's)
+ 	{
+@@ -348,9 +354,11 @@
+ 
+ 		qcurl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE,
+ 			&code);	
+-		Com_Error(ERR_DROP, "Download Error: %s Code: %ld URL: %s",
++		Com_Printf("Download Error: %s Code: %ld URL: %s\n",
+ 			qcurl_easy_strerror(msg->data.result),
+ 			code, clc.downloadURL);
++		CL_HTTP_DownloadFailed();
++		return qfalse;
+ 	}
+ 
+ 	return qtrue;

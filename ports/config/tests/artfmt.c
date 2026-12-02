@@ -1,0 +1,317 @@
+/* artfmt.c - art.c's containers and pictures on files made here: for each kind a game's tree as its
+ * recipe reads it (a PAK with an LMP and the palette, a WAD with a Doom patch or a full screen, a
+ * GRP with ART tiles, a ZIP with stored and deflated entries, PCX, TGA, a name in other letters than
+ * the recipe's), the picture made, and its colours checked where the recipe puts them. Built and run
+ * on the PC (STB: a folder with stb_image.h and stb_image_write.h at build.sh's pin):
+ *
+ *     cc -O1 -I STB -o /tmp/artfmt ports/config/tests/artfmt.c ports/config/gdrom.c -lm && /tmp/artfmt /tmp/artfmt.d
+ */
+#include "../art.c"
+
+static int bad;
+static char base[512];
+
+static void mkdirs(const char *rel)
+{
+    char p[1024];
+    snprintf(p, sizeof p, "%s/%s", base, rel);
+    for (char *s = p + strlen(base) + 1; *s; s++)
+        if (*s == '/') {
+            *s = 0;
+            mkdir(p, 0755);
+            *s = '/';
+        }
+    mkdir(p, 0755);
+}
+
+static void put_file(const char *rel, const void *d, size_t n)
+{
+    char p[1024];
+    snprintf(p, sizeof p, "%s/%s", base, rel);
+    FILE *f = fopen(p, "wb");
+    if (!f || fwrite(d, 1, n, f) != n) {
+        printf("FAIL: cannot write %s\n", p);
+        exit(1);
+    }
+    fclose(f);
+}
+
+typedef struct { uint8_t b[1 << 20]; size_t n; } buf;
+static void w8(buf *b, unsigned v) { b->b[b->n++] = (uint8_t)v; }
+static void w16(buf *b, unsigned v) { w8(b, v & 255), w8(b, v >> 8 & 255); }
+static void w32(buf *b, unsigned v) { w16(b, v & 0xFFFF), w16(b, v >> 16); }
+static void wbytes(buf *b, const void *d, size_t n) { memcpy(b->b + b->n, d, n), b->n += n; }
+static void wname(buf *b, const char *s, size_t n)
+{
+    char z[64] = { 0 };
+    snprintf(z, sizeof z, "%s", s);
+    wbytes(b, z, n);
+}
+
+/* a palette: index i is (i, 255 - i, 7) but 255 is magenta (6-bit for Build when b6) */
+static void palette(uint8_t *p, int b6)
+{
+    for (int i = 0; i < 256; i++)
+        p[3 * i] = (uint8_t)i, p[3 * i + 1] = (uint8_t)(255 - i), p[3 * i + 2] = 7;
+    p[765] = 255, p[766] = 0, p[767] = 255;
+    if (b6)
+        for (int i = 0; i < 768; i++)
+            p[i] >>= 2;
+}
+
+/* the made picture's pixel at (fx, fy) of its size, against r, g, b within tol */
+static void check(const char *what, const uint8_t *px, float fx, float fy, int r, int g, int b, int tol)
+{
+    const uint8_t *p = px + 4 * ((size_t)(int)(fy * ART_H) * ART_W + (int)(fx * ART_W));
+    if (abs(p[0] - r) > tol || abs(p[1] - g) > tol || abs(p[2] - b) > tol) {
+        printf("FAIL: %s at %.2f,%.2f: %d %d %d, not %d %d %d\n", what, fx, fy, p[0], p[1], p[2], r, g, b);
+        bad++;
+    }
+}
+
+static uint8_t px[ART_W * ART_H * 4];
+
+static int make(const char *dir, const char *id)
+{
+    char d[1024];
+    snprintf(d, sizeof d, "%s/%s", base, dir);
+    int ok = art_make(d, id, px);
+    if (!ok) {
+        printf("FAIL: %s: no picture\n", id);
+        bad++;
+    }
+    return ok;
+}
+
+/* a PAK of the entries given */
+static void pak(const char *rel, int n, const char **names, const buf **data)
+{
+    static buf b;
+    b.n = 0;
+    wbytes(&b, "PACK", 4);
+    size_t at = b.n;
+    w32(&b, 0), w32(&b, 0);
+    unsigned off[8];
+    for (int i = 0; i < n; i++)
+        off[i] = (unsigned)b.n, wbytes(&b, data[i]->b, data[i]->n);
+    unsigned dir = (unsigned)b.n;
+    for (int i = 0; i < n; i++)
+        wname(&b, names[i], 56), w32(&b, off[i]), w32(&b, (unsigned)data[i]->n);
+    b.b[at] = dir & 255, b.b[at + 1] = dir >> 8 & 255, b.b[at + 2] = dir >> 16 & 255, b.b[at + 3] = dir >> 24;
+    unsigned len = (unsigned)n * 64;
+    b.b[at + 4] = len & 255, b.b[at + 5] = len >> 8 & 255;
+    put_file(rel, b.b, b.n);
+}
+
+static void wad(const char *rel, int n, const char **names, const buf **data)
+{
+    static buf b;
+    b.n = 0;
+    wbytes(&b, "IWAD", 4);
+    w32(&b, (unsigned)n);
+    size_t at = b.n;
+    w32(&b, 0);
+    unsigned off[8];
+    for (int i = 0; i < n; i++)
+        off[i] = (unsigned)b.n, wbytes(&b, data[i]->b, data[i]->n);
+    unsigned dir = (unsigned)b.n;
+    for (int i = 0; i < n; i++)
+        w32(&b, off[i]), w32(&b, (unsigned)data[i]->n), wname(&b, names[i], 8);
+    b.b[at] = dir & 255, b.b[at + 1] = dir >> 8 & 255, b.b[at + 2] = dir >> 16 & 255;
+    put_file(rel, b.b, b.n);
+}
+
+/* a ZIP: deflated where deflate, else stored */
+static void zip(const char *rel, int n, const char **names, const buf **data, int deflate)
+{
+    static buf b, cd;
+    b.n = cd.n = 0;
+    for (int i = 0; i < n; i++) {
+        int clen = (int)data[i]->n;
+        unsigned char *c = NULL;
+        const uint8_t *src = data[i]->b;
+        if (deflate) {
+            c = stbi_zlib_compress((unsigned char *)data[i]->b, (int)data[i]->n, &clen, 8);
+            src = c + 2, clen -= 6;     /* zlib's header and Adler-32 off: raw deflate */
+        }
+        unsigned lho = (unsigned)b.n, nl = (unsigned)strlen(names[i]);
+        wbytes(&b, "PK\3\4", 4), w16(&b, 20), w16(&b, 0), w16(&b, deflate ? 8 : 0), w32(&b, 0), w32(&b, 0);
+        w32(&b, (unsigned)clen), w32(&b, (unsigned)data[i]->n), w16(&b, nl), w16(&b, 0), wbytes(&b, names[i], nl);
+        wbytes(&b, src, (size_t)clen);
+        wbytes(&cd, "PK\1\2", 4), w16(&cd, 20), w16(&cd, 20), w16(&cd, 0), w16(&cd, deflate ? 8 : 0), w32(&cd, 0);
+        w32(&cd, 0), w32(&cd, (unsigned)clen), w32(&cd, (unsigned)data[i]->n), w16(&cd, nl), w16(&cd, 0), w16(&cd, 0);
+        w16(&cd, 0), w16(&cd, 0), w32(&cd, 0), w32(&cd, lho), wbytes(&cd, names[i], nl);
+        free(c);
+    }
+    unsigned cdo = (unsigned)b.n;
+    wbytes(&b, cd.b, cd.n);
+    wbytes(&b, "PK\5\6", 4), w16(&b, 0), w16(&b, 0), w16(&b, (unsigned)n), w16(&b, (unsigned)n), w32(&b, (unsigned)cd.n);
+    w32(&b, cdo), w16(&b, 0);
+    put_file(rel, b.b, b.n);
+}
+
+/* an 8-bit PCX, w x h: the left half index 40, the right half 200 (runs of 63 and single bytes) */
+static void pcx(buf *b, int w, int h)
+{
+    b->n = 0;
+    uint8_t hd[128] = { 10, 5, 1, 8 };
+    hd[8] = (uint8_t)((w - 1) & 255), hd[9] = (uint8_t)((w - 1) >> 8), hd[10] = (uint8_t)((h - 1) & 255);
+    hd[11] = (uint8_t)((h - 1) >> 8), hd[65] = 1, hd[66] = (uint8_t)(w & 255), hd[67] = (uint8_t)(w >> 8);
+    wbytes(b, hd, 128);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w;) {
+            int c = x < w / 2 ? 40 : 200, run = 1;
+            while (x + run < w && run < 63 && ((x + run < w / 2) == (x < w / 2)))
+                run++;
+            if (run > 1 || (c & 0xC0) == 0xC0)
+                w8(b, 0xC0 | (unsigned)run);
+            w8(b, (unsigned)c);
+            x += run;
+        }
+    uint8_t pal[768];
+    palette(pal, 0);
+    w8(b, 12), wbytes(b, pal, 768);
+}
+
+int main(int argc, char **argv)
+{
+    snprintf(base, sizeof base, "%s", argc > 1 ? argv[1] : "/tmp/artfmt.d");
+    mkdir(base, 0755);
+    static buf a, p, c;
+    uint8_t pal[768];
+    palette(pal, 0);
+
+    /* Quake: an LMP (left 40, right 200) and the palette in id1/pak0.pak, named in capitals */
+    a.n = 0, w32(&a, 64), w32(&a, 40);
+    for (int i = 0; i < 64 * 40; i++)
+        w8(&a, i % 64 < 32 ? 40 : 200);
+    p.n = 0, wbytes(&p, pal, 768);
+    mkdirs("quake/id1");
+    {
+        const char *nm[] = { "gfx/palette.lmp", "gfx/conback.lmp" };
+        const buf *d[] = { &p, &a };
+        pak("quake/id1/PAK0.PAK", 2, nm, d);
+    }
+    if (make("quake", "quake"))
+        check("quake left", px, 0.2f, 0.5f, 40, 215, 7, 2), check("quake right", px, 0.8f, 0.5f, 200, 55, 7, 2),
+            check("quake's first pixel", px, 0, 0, 40, 215, 7, 0);
+
+    /* Doom: a patch of two columns' kinds in three posts, the third's top counted from the second's
+     * (a tall patch's rule: a top not below the last one's is relative to it) */
+    a.n = 0;
+    {
+        int w = 32, h = 20;
+        w16(&a, (unsigned)w), w16(&a, (unsigned)h), w16(&a, 0), w16(&a, 0);
+        size_t ofs = a.n;
+        for (int x = 0; x < w; x++)
+            w32(&a, 0);
+        for (int x = 0; x < w; x++) {
+            unsigned o = (unsigned)a.n;
+            a.b[ofs + 4 * x] = o & 255, a.b[ofs + 4 * x + 1] = o >> 8 & 255, a.b[ofs + 4 * x + 2] = o >> 16 & 255;
+            /* rows 0..9; 10..14 (10 > 0: absolute); 15..19 (5 <= 10: 10 + 5) */
+            w8(&a, 0), w8(&a, 10), w8(&a, 0);
+            for (int y = 0; y < 10; y++)
+                w8(&a, x < 16 ? 90 : 150);
+            w8(&a, 0);
+            w8(&a, 10), w8(&a, 5), w8(&a, 0);
+            for (int y = 0; y < 5; y++)
+                w8(&a, 60);
+            w8(&a, 0);
+            w8(&a, 5), w8(&a, 5), w8(&a, 0);
+            for (int y = 0; y < 5; y++)
+                w8(&a, 120);
+            w8(&a, 0);
+            w8(&a, 0xFF);
+        }
+    }
+    mkdirs("doom/shareware");
+    {
+        const char *nm[] = { "PLAYPAL", "TITLEPIC" };
+        const buf *d[] = { &p, &a };
+        wad("doom/shareware/doom1.wad", 2, nm, d);
+    }
+    if (make("doom", "doom"))
+        check("doom top left", px, 0.2f, 0.2f, 90, 165, 7, 2), check("doom top right", px, 0.8f, 0.2f, 150, 105, 7, 2),
+            check("doom middle", px, 0.5f, 0.62f, 60, 195, 7, 2), check("doom bottom", px, 0.5f, 0.9f, 120, 135, 7, 2);
+
+    /* Hexen's full screen with Deathkings' palette from hexen.wad */
+    a.n = 0;
+    for (int i = 0; i < 64000; i++)
+        w8(&a, (i / 320) < 100 ? 30 : 220);
+    mkdirs("hexen/deathkings");
+    {
+        const char *nm[] = { "PLAYPAL", "TITLE" };
+        const buf *d[] = { &p, &a };
+        wad("hexen/hexen.wad", 2, nm, d);
+        const char *nm2[] = { "TITLE" };
+        const buf *d2[] = { &a };
+        wad("hexen/deathkings/hexdd.wad", 1, nm2, d2);
+    }
+    if (make("hexen", "deathkings"))
+        check("deathkings top", px, 0.5f, 0.25f, 30, 225, 7, 2), check("deathkings bottom", px, 0.5f, 0.75f, 220, 35, 7, 2);
+
+    /* Quake II: a PCX in the demo's pak (the full game's not there) */
+    pcx(&c, 80, 60);
+    mkdirs("q2/q2demo");
+    {
+        const char *nm[] = { "pics/conback.pcx" };
+        const buf *d[] = { &c };
+        pak("q2/q2demo/pak0.pak", 1, nm, d);
+    }
+    if (make("q2", "q2"))
+        check("q2 left", px, 0.2f, 0.5f, 40, 215, 7, 2), check("q2 right", px, 0.8f, 0.5f, 200, 55, 7, 2);
+
+    /* Tomb Raider: the PCX as a file of its own, named in small letters on the card */
+    mkdirs("openlara/data");
+    put_file("openlara/data/titleh.pcx", c.b, c.n);
+    if (make("openlara", "openlara"))
+        check("openlara left", px, 0.2f, 0.5f, 40, 215, 7, 2);
+
+#ifdef PND_OVERLAY
+#include "../overlay/tests/artfmt_overlay.inc"
+#endif
+
+    /* a TGA (stb) stored in a ZIP: Team Arena's menu picture */
+    {
+        static buf t;
+        t.n = 0;
+        uint8_t hd[18] = { 0, 0, 2 };
+        hd[12] = 16, hd[14] = 12, hd[16] = 24, hd[17] = 0x20;     /* 16 x 12, 24 bits, rows from the top */
+        wbytes(&t, hd, 18);
+        for (int i = 0; i < 16 * 12; i++)
+            w8(&t, 33), w8(&t, 66), w8(&t, 99);                 /* BGR */
+        const char *nm[] = { "ui/assets/backscreen.tga" };
+        const buf *d[] = { &t };
+        mkdirs("q3/missionpack");
+        zip("q3/missionpack/pak0.pk3", 1, nm, d, 0);
+    }
+    if (make("q3", "teamarena"))
+        check("teamarena", px, 0.5f, 0.5f, 99, 66, 33, 2);
+
+    /* a game without its files: no picture, and art_get keeps nothing */
+    {
+        char d[1024], cache[1024];
+        snprintf(d, sizeof d, "%s/none", base);
+        snprintf(cache, sizeof cache, "%s/cache", base);
+        mkdir(d, 0755);
+        if (art_get(cache, d, "quake", px)) {
+            printf("FAIL: a picture without files\n");
+            bad++;
+        }
+    }
+    /* kept and read again: the same picture (within JPEG's error) */
+    {
+        char d[1024], cache[1024];
+        snprintf(d, sizeof d, "%s/hexen", base);
+        snprintf(cache, sizeof cache, "%s/cache", base);
+        static uint8_t first[ART_W * ART_H * 4];
+        if (!art_get(cache, d, "hexen", first) || !art_get(cache, d, "hexen", px)) {
+            printf("FAIL: art_get hexen\n");
+            bad++;
+        } else
+            check("hexen kept", px, 0.5f, 0.25f, first[4 * (ART_H / 4 * ART_W + ART_W / 2)],
+                  first[4 * (ART_H / 4 * ART_W + ART_W / 2) + 1], first[4 * (ART_H / 4 * ART_W + ART_W / 2) + 2], 8);
+    }
+    printf("%s\n", bad ? "artfmt: FAILED" : "artfmt: ok");
+    return bad != 0;
+}

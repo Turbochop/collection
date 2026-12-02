@@ -1,0 +1,39 @@
+#!/bin/bash
+# run.sh - Pinedra Collection's host tests, on a PC with a C compiler (CC, cc without): the Frame rate's and
+# the Resolution's offers (hztest, restest), the add-on lists (addons_test), the install rules for GOG's
+# Heretic + Hexen (hh_install), and the picture formats (artfmt, which needs stb: STB=DIR with
+# stb_image.h and stb_image_write.h, else a checkout at build.sh's pin, which needs git). Status 0 when
+# every test passes.
+#
+# Not here: arttest, gdtest and musictest are tools for real game files and discs (see their headers).
+cd "$(dirname "$0")/.." || exit 1
+T=$(mktemp -d "${TMPDIR:-/tmp}/collection-tests.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+CC=${CC:-cc}
+fail=0
+run() {
+    local name=$1
+    shift
+    if "$@" > "$T/$name.log" 2>&1; then
+        echo "ok      $name"
+    else
+        echo "FAILED  $name"
+        tail -n 20 "$T/$name.log" | sed 's/^/        /'
+        fail=1
+    fi
+}
+run hztest sh -c "$CC -std=gnu11 -Wall -Wextra -o '$T/hztest' tests/hztest.c && '$T/hztest'"
+run restest sh -c "$CC -std=gnu11 -Wall -Wextra -o '$T/restest' tests/restest.c && '$T/restest'"
+run addons_test bash tests/addons_test.sh
+run hh_install bash tests/hh_install.sh
+if [ -z "${STB:-}" ]; then
+    pin=$(sed -n 's/^STB=\([0-9a-f]*\).*/\1/p' build.sh)
+    git clone -q https://github.com/nothings/stb.git "$T/stb" && git -C "$T/stb" checkout -q "$pin" && STB=$T/stb
+fi
+if [ -n "${STB:-}" ]; then
+    run artfmt sh -c "$CC -O1 -I '$STB' -o '$T/artfmt' tests/artfmt.c gdrom.c -lm && '$T/artfmt' '$T/artfmt.d'"
+else
+    echo "FAILED  artfmt: no stb (STB=DIR)"
+    fail=1
+fi
+exit $fail

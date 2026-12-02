@@ -1,0 +1,63 @@
+/* ui.h - Pinedra Collection's drawing: one vertex batch for shapes and text, in a virtual space 720
+ * units high (as wide as the window's aspect makes it), DejaVu Sans rasterised at the window's own
+ * pixel size by stb_truetype, the palette's roles (assets/branding/palette.json). GL 1.x only. */
+#ifndef UI_H
+#define UI_H
+
+#include <GL/gl.h>
+
+typedef struct { float r, g, b, a; } col;
+
+/* the palette: Pinedra Yellow Linework (assets/branding/palette.json) */
+#define P_YELLOW 0xFEF100u
+#define P_WHITE 0xFFFFFFu
+#define P_BLACK 0x000000u
+/* its roles: white text (fainter for labels, help and outlines), yellow for the accents (focus,
+ * the primary action, progress, a success), black on a yellow or white fill */
+#define P_TEXT P_WHITE
+#define P_ACCENT P_YELLOW
+#define P_BACKGROUND P_BLACK
+#define P_PANEL 0x0A0A0Au          /* panels: near black, neutral (on a black screen) */
+
+col C(unsigned rgb, float a);
+col mixcol(col a, col b, float t);
+
+extern float ui_w, ui_h;        /* the virtual space: ui_h = 720 */
+extern float ui_px;             /* pixels per unit */
+extern int ui_W, ui_H;          /* the framebuffer */
+
+/* the batch: shapes and text in the current projection */
+void vb_put(float x, float y, float z, float u, float v, col c);
+void vb_flush(void);
+void vb_texture(GLuint tex);    /* 0: none */
+void blend_alpha(void);
+void blend_add(void);
+
+/* the 2D layer: y down, units; 720 units high, 600 below 600 pixels (a CRT's 480 lines: larger
+ * text) */
+void ui_begin(int width, int height);
+float snap(float v);            /* to the pixel grid */
+void ui_rect(float x, float y, float w, float h, col c);
+void ui_rect4(float x, float y, float w, float h, col tl, col tr, col br, col bl);
+void ui_rect_outline(float x, float y, float w, float h, float t, col c);
+void ui_halo(float x, float y, float w, float h, float spread, col c);
+void ui_tri(float x0, float y0, float x1, float y1, float x2, float y2, col c);
+void ui_disc(float x, float y, float r, col c);
+/* a texture's part (0, 0) to (u1, v1) over x, y, w x h, its colours times c */
+void ui_image(GLuint tex, float x, float y, float w, float h, float u1, float v1, col c);
+
+/* text: x, y the top left of the line (align: 0 left, 1 centre, 2 right) */
+enum { F_SMALL, F_BODY, F_ROW, F_HEAD, F_TITLE, F_HERO, F_COUNT };
+/* rasterised for the current ui_px (again after a change of size) */
+int ui_fonts(const char *regular, const char *bold);
+float ui_text(int font, float x, float y, const char *s, col c, int align);
+/* broken into lines at spaces to fit maxw; returns the height used */
+float ui_text_wrap(int font, float x, float y, const char *s, col c, float maxw);
+/* the same, an address in the text (patreon.com/pinedragpu) in the colour link */
+float ui_text_wrap_links(int font, float x, float y, const char *s, col c, col link, float maxw);
+/* the height ui_text_wrap would use, nothing drawn */
+float ui_text_wrap_height(int font, const char *s, float maxw);
+float ui_text_width(int font, const char *s);
+float ui_line_height(int font);
+
+#endif

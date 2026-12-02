@@ -1,0 +1,74 @@
+# Third-party notices
+
+Pinedra Collection's own code in this repository is under the Mozilla Public License 2.0 (`LICENSE`).
+This file lists what comes from elsewhere. The licence texts travel with the builds: each recipe copies
+its upstream's licence next to the program, and every Pinedra GPU release carries them in
+`/media/fat/pinedra/licenses/` together with a sources tarball of everything it was built from.
+
+## The engines (built by the recipes in `ports/`)
+
+Each recipe clones the upstream project at the commit or tag it pins and applies the patches in its
+folder. The patches are changes to those projects and are under the same licence as the project.
+
+| Title | Engine | Upstream | Licence |
+|---|---|---|---|
+| Quake and its mission packs | QuakeSpasm 0.97.0 | github.com/sezero/quakespasm | GPL 2 |
+| Quake II and its mission packs | Yamagi Quake II 8.60 | github.com/yquake2 | GPL 2 |
+| Quake III Arena, Team Arena | ioquake3 | github.com/ioquake/ioq3 | GPL 2 |
+| Doom, Doom II, Final Doom | PrBoom+ 2.6.66 | github.com/coelckers/prboom-plus | GPL 2 |
+| Hexen, Deathkings, Heretic | dsda-doom 0.25.6 | github.com/kraflab/dsda-doom | GPL 2 |
+| Duke Nukem 3D | EDuke32 | voidpoint.io/terminx/eduke32 | GPL 2, and the Build engine's licence (BUILDLIC.TXT, Ken Silverman: free copies only) |
+| Tomb Raider | OpenLara | github.com/XProger/OpenLara | BSD 2-Clause |
+| Cave Story | NXEngine-evo | github.com/nxengine/nxengine-evo | GPL 3 |
+| GLExcess | GLExcess 1.0, with freeglut 2.8.1's shapes | glexcess.com | GPL 2; freeglut: X11 licence |
+| The music player's visualizer | projectM 2.2.1 and its presets | github.com/projectM-visualizer/projectm | LGPL 2.1 (the presets come with projectM; their individual authors' terms are not all stated) |
+
+The engines link against the Pinedra driver's OpenGL library (`libGL.so.1`), which is not open source.
+As with a graphics card's own OpenGL driver, it is the platform's system library.
+
+## Ports by others (referenced, not included)
+
+| Title | Port | Where | Licence |
+|---|---|---|---|
+| Marvel vs. Capcom 2 | gibletto's | github.com/gibletto/mvc2-naomi-dc | AGPL 3 |
+| Capcom vs. SNK 2 | gibletto's | github.com/gibletto/cvs2-naomi-dc | AGPL 3 |
+| Super Geometry Dust | Turbochop's port of wermy's game | github.com/Turbochop/super-geometry-dust-pinedra | as stated there |
+
+The catalogue pins each tested release by its SHA-256. Pinedra Collection downloads it from its author's
+GitHub when a player installs the game.
+
+## Pinedra Collection's own components
+
+| Component | Licence |
+|---|---|
+| innoextract (GOG's setup files) | zlib |
+| lhasa (LHA archives) | ISC |
+| 7-Zip's 7zr (7z archives) | LGPL 2.1 |
+| stb_image, stb_image_write, stb_truetype | MIT or public domain |
+| DejaVu fonts | Bitstream Vera licence, public domain changes |
+| libogg, libvorbis (cdrip, a CD image's music as Ogg) | BSD 3-Clause |
+
+## The runtime dev bundle (`runtime.lock`)
+
+SDL2 2.30.9 (with Pinedra's video, input and audio drivers), SDL2_image, SDL2_mixer (with minimp3 and
+stb_vorbis), sdl12-compat, SDL_mixer 1.2, OpenAL Soft, Mesa GLU's tessellator, libogg and libvorbis, under
+their licences (zlib, LGPL 2 for OpenAL Soft, SGI Free Software License B for GLU, BSD for the rest); the
+texts are in the bundle's `licenses/`. The bundle's libGL.so.1 is a link stub of the Pinedra driver.
+
+## What Pinedra Collection downloads for a player
+
+- **Shareware and freeware game data**, from the hosts the catalogue names (id Software's archives on
+  a mirror, the Internet Archive, the games' own sites), each checked by SHA-256 and kept with its own
+  licence file: the shareware episodes of Quake, Doom, Heretic and Duke Nukem 3D, the Quake III Arena
+  demo, Cave Story (freeware), GLExcess's textures and soundtrack.
+- **The EAWPats instrument set** for MIDI music (Doom's games, Duke Nukem 3D), from Gentoo's mirrors, the
+  first time a MIDI game or tune plays. EAWPats is free to use and pass on but not to sell; some of its
+  instruments are derived from Gravis patches, whose own terms are unclear. Pinedra does not host it.
+- **Quake II's demo** comes with Pinedra GPU's package (id Software's demo licence: free copies with
+  its licence beside them).
+
+Commercial game data is never included or downloaded: it comes from the player's own copy.
+
+## The logo and the name
+
+The Pinedra logo, its palette and the name are not under the code's licence: `assets/branding/BRAND.md`.

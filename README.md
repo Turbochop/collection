@@ -1,1 +1,74 @@
-# collection
+# Pinedra Collection
+
+Pinedra Collection is the game launcher of [Pinedra GPU](https://pinedra.ai), a 3D GPU core for the
+MiSTer FPGA. It lists the games, installs their files from what you own, downloads the free ones,
+keeps their settings, plays their music, and starts them on the Pinedra GPU.
+
+This repository holds the parts of Pinedra GPU that are not the GPU itself:
+
+| Folder | What |
+|---|---|
+| `ports/config/` | Pinedra Collection, the launcher's UI (C, SDL2 and OpenGL 1.x) and its host tests |
+| `ports/launcher/` | The daemon that starts a game when MiSTer loads its core, the shared settings reader, the one-time setup for update_all, the engine downloader |
+| `ports/<game>/` | One folder per title in the catalogue: the recipe that builds its engine for the MiSTer (the upstream project and commit it pins, the patches we maintain) and its start script |
+| `ports/README.md` | The catalogue: every title, its engine, where its data comes from |
+| `release/` | The offline installer, the player's guide and the changelog |
+| `assets/branding/` | The Pinedra logo and palette, under their own terms (`assets/branding/BRAND.md`) |
+| `build.sh`, `runtime.lock` | The build from a clean checkout, and the pinned runtime it builds against |
+
+Not in this repository:
+
+- **The GPU core and the driver.** They are separate and stay closed for now. Players install them with
+  Pinedra GPU; for building, the runtime dev bundle (`runtime.lock`) brings the headers, the open
+  libraries and a link stub of the driver.
+- **The engines' source trees.** Each recipe clones its upstream at a pinned commit and applies our
+  patches. Independently maintained ports (gibletto's Marvel vs. Capcom 2 and Capcom vs. SNK 2,
+  Turbochop's Super Geometry Dust) stay in their own repositories: the catalogue names their tested
+  release by its SHA-256, and Pinedra Collection downloads it from there when a player installs it.
+- **Game data.** Commercial game files (PAKs, WADs, GRPs, disc images, ROM sets) come from the player's
+  own copy. Pinedra Collection installs them from the install folder; for shareware and freeware it
+  downloads the original archives from their hosts and checks them by SHA-256.
+
+## Building
+
+You need Linux (or WSL2) with Docker and git. The build runs in a container with Debian bullseye's ARM
+cross compiler (glibc 2.31, as on the MiSTer).
+
+```sh
+git clone https://github.com/pinedra-collection/collection.git
+cd collection
+./build.sh work                  # Pinedra Collection and the launcher
+./build.sh work openlara         # ... and a title's engine (or: all)
+```
+
+`build.sh` downloads the runtime dev bundle that `runtime.lock` pins, checks its SHA-256, builds the
+`pinedra-arm` container from the bundle's Dockerfile when it is not there, and runs the build scripts.
+`work/config-mister/` then holds Pinedra Collection, `work/<game>-mister/` each title's files, as they go
+into `/media/fat/pinedra/` on the MiSTer.
+
+## Testing
+
+**On the PC.** Pinedra Collection's install rules, add-on lists and picture formats have host tests that
+build with a plain C compiler:
+
+```sh
+cd ports/config && bash tests/run.sh
+```
+
+**On a MiSTer.** Install Pinedra GPU as a player does (its update_all database or offline installer),
+then copy your build over it: `work/config-mister/pinedra-config` to `/media/fat/pinedra/config/`, a
+title's folder to `/media/fat/pinedra/<game>/`. Keep a copy of the files you replace; update_all or the
+offline installer's repair puts the released ones back. Your settings (`/media/fat/pinedra/settings/`)
+and your games' data and saves (`/media/fat/games/pinedra/`) are not part of the package and stay as
+they are.
+
+## Contributing
+
+Pull requests are welcome: see `CONTRIBUTING.md`. Bug reports go to the issues.
+
+## Licences
+
+Our own code here (Pinedra Collection, the launcher, the build recipes) is under the Mozilla Public
+License 2.0 (`LICENSE`). Each patch in `ports/<game>/` is a change to its upstream project and under that
+project's licence. The logo and the name have their own terms (`assets/branding/BRAND.md`). Third-party
+components and their licences: `NOTICE.md`.

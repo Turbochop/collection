@@ -1,0 +1,162 @@
+diff --git a/prboom2/src/g_game.c b/prboom2/src/g_game.c
+index 9b35bacd..f92179b8 100644
+--- a/prboom2/src/g_game.c
++++ b/prboom2/src/g_game.c
+@@ -333,6 +333,17 @@ static int   dclicks2;
+ 
+ // joystick values are repeated
+ static int   joyxmove;
++
++// Pinedra: the original game's keys move as well as the engine's defaults (W A S D): the arrows up
++// and down forward and back, comma and period sideways. The gamepad presses these (run.sh,
++// PND_PAD_KEYS: letters would jump to the menus' entries of that letter); not while one of them
++// is bound to something else.
++static dboolean pnd_key_free(int key)
++{
++  return key != key_up && key != key_down && key != key_left && key != key_right && key != key_strafeleft &&
++         key != key_straferight && key != key_fire && key != key_use && key != key_strafe && key != key_speed;
++}
++#define PND_ALT(bound, key) ((bound) != (key) && gamekeydown[key] && pnd_key_free(key))
+ static int   joyymove;
+ static dboolean joyarray[9];
+ static dboolean *joybuttons = &joyarray[1];    // allow [-1]
+@@ -545,17 +556,17 @@ void G_BuildTiccmd(ticcmd_t* cmd)
+         cmd->angleturn += angleturn[tspeed];
+     }
+ 
+-  if (gamekeydown[key_up])
++  if (gamekeydown[key_up] || PND_ALT(key_up, KEYD_UPARROW))
+     forward += forwardmove[speed];
+-  if (gamekeydown[key_down])
++  if (gamekeydown[key_down] || PND_ALT(key_down, KEYD_DOWNARROW))
+     forward -= forwardmove[speed];
+   if (joyymove < 0)
+     forward += forwardmove[speed];
+   if (joyymove > 0)
+     forward -= forwardmove[speed];
+-  if (gamekeydown[key_straferight] || joybuttons[joybstraferight])
++  if (gamekeydown[key_straferight] || joybuttons[joybstraferight] || PND_ALT(key_straferight, '.'))
+     side += sidemove[speed];
+-  if (gamekeydown[key_strafeleft] || joybuttons[joybstrafeleft])
++  if (gamekeydown[key_strafeleft] || joybuttons[joybstrafeleft] || PND_ALT(key_strafeleft, ','))
+     side -= sidemove[speed];
+ 
+     // buttons
+@@ -4417,9 +4428,9 @@ void P_WalkTicker()
+         angturn += angleturn[tspeed];
+     }
+ 
+-  if (gamekeydown[key_up])
++  if (gamekeydown[key_up] || PND_ALT(key_up, KEYD_UPARROW))
+     forward += forwardmove[speed];
+-  if (gamekeydown[key_down])
++  if (gamekeydown[key_down] || PND_ALT(key_down, KEYD_DOWNARROW))
+     forward -= forwardmove[speed];
+   if (joyymove < 0)
+     forward += forwardmove[speed];
+diff --git a/prboom2/src/hu_stuff.c b/prboom2/src/hu_stuff.c
+index 9a0f8533..1509f5fc 100644
+--- a/prboom2/src/hu_stuff.c
++++ b/prboom2/src/hu_stuff.c
+@@ -2397,6 +2397,29 @@ void HU_Drawer(void)
+   if (menuactive == mnact_full)
+     return;
+ 
++  // Pinedra: the frame rate at the top right (Pinedra Config's Show FPS: PND_DOOM_FPS=1). The
++  // engine's own (the cheat IDRATE) writes over the message line once a second.
++  {
++    static int show = -1;
++    if (show < 0)
++    {
++      const char *e = getenv("PND_DOOM_FPS");
++      show = e && e[0] == '1';
++    }
++    if (show)
++    {
++      extern int renderer_fps;
++      static hu_textline_t w_fps;
++      char text[16];
++      const char *c = text;
++      snprintf(text, sizeof text, "%d FPS", renderer_fps);
++      HUlib_initTextLine(&w_fps, 320 - 8 * (int)strlen(text) - 2, 1, hu_font, HU_FONTSTART, CR_GRAY, VPT_ALIGN_RIGHT_TOP);
++      while (*c)
++        HUlib_addCharToTextLine(&w_fps, *(c++));
++      HUlib_drawTextLine(&w_fps, false);
++    }
++  }
++
+   plr = &players[displayplayer];         // killough 3/7/98
+   // draw the automap widgets if automap is displayed
+   if (automapmode & am_active)
+diff --git a/prboom2/src/m_menu.c b/prboom2/src/m_menu.c
+index 144a7d0e..01a1c4ff 100644
+--- a/prboom2/src/m_menu.c
++++ b/prboom2/src/m_menu.c
+@@ -4772,6 +4772,18 @@ dboolean M_Responder (event_t* ev) {
+   // Take care of any messages that need input
+ 
+   if (messageToPrint) {
++    // Pinedra: a question's answer from the gamepad (quitting asks for the key Y, which a controller
++    // lacks): the runtime's layer presses Enter for A (after the use key: space) and Backspace for B,
++    // so Enter answers yes and Backspace no, and space and the use key leave the question up (space
++    // answered no and came first)
++    if (messageNeedsInput == true) {
++      if (ch == key_menu_enter)
++        ch = 'y';
++      else if (ch == key_menu_backspace)
++        ch = 'n';
++      else if (ch == ' ' || ch == key_use)
++        return true;
++    }
+     if (messageNeedsInput == true &&
+   !(ch == ' ' || ch == 'n' || ch == 'y' || ch == key_escape)) // phares
+       return false;
+diff --git a/prboom2/src/m_misc.c b/prboom2/src/m_misc.c
+index dc35ac9c..3c7be58a 100644
+--- a/prboom2/src/m_misc.c
++++ b/prboom2/src/m_misc.c
+@@ -436,7 +436,9 @@ default_t defaults[] =
+   {"samplerate",{&snd_samplerate},{44100},11025,48000, def_int,ss_none},
+   {"slice_samplecount",{&snd_samplecount},{0},0,8192, def_int,ss_none},
+   {"sfx_volume",{&snd_SfxVolume},{8},0,15, def_int,ss_none},
+-  {"music_volume",{&snd_MusicVolume},{8},0,15, def_int,ss_none},
++  /* Pinedra: 2 of 15: at the engine's 8 the music, MIDI through SDL_mixer's Timidity, stood far
++   * above the effects */
++  {"music_volume",{&snd_MusicVolume},{2},0,15, def_int,ss_none},
+   {"mus_pause_opt",{&mus_pause_opt},{1},0,2, // CPhipps - music pausing
+    def_int, ss_none}, // 0 = kill music when paused, 1 = pause music, 2 = let music continue
+   {"snd_channels",{&default_numChannels},{MAX_CHANNELS},1,MAX_CHANNELS,
+@@ -464,7 +466,9 @@ default_t defaults[] =
+   {"mus_portmidi_chorus_level",{&mus_portmidi_chorus_level},{-1},-1,127,def_int,ss_none}, // portmidi chorus send level
+ 
+   {"Video settings",{NULL},{0},UL,UL,def_none,ss_none},
+-  {"videomode",{NULL, &default_videomode},{0,"8bit"},UL,UL,def_str,ss_none},
++  /* Pinedra: OpenGL, which run.sh starts it with (-vidmode gl); the engine's 8bit made its menu show
++   * a renderer the game didn't use */
++  {"videomode",{NULL, &default_videomode},{0,"OpenGL"},UL,UL,def_str,ss_none},
+   /* 640x480 default resolution */
+   {"screen_resolution",{NULL, &screen_resolution},{0,"640x480"},UL,UL,def_str,ss_none},
+   {"use_fullscreen",{&use_fullscreen},{0},0,1, /* proff 21/05/2000 */
+@@ -1089,7 +1093,9 @@ default_t defaults[] =
+    def_bool,ss_stat},
+   {"fake_contrast", {&fake_contrast},  {1},0,1,
+    def_bool,ss_stat}, /* cph - allow crappy fake contrast to be disabled */
+-  {"render_stretch_hud", {&render_stretch_hud_default},{patch_stretch_16x10},0,patch_stretch_max - 1,
++  /* Pinedra: the pictures of 320 x 200 (title, menus, status bar) over a 4:3 area, as the game
++   * showed them on its screens; the engine's default kept their pixels square and left a band */
++  {"render_stretch_hud", {&render_stretch_hud_default},{patch_stretch_4x3},0,patch_stretch_max - 1,
+   def_int,ss_stat},
+   {"render_patches_scalex", {&render_patches_scalex},{0},0,16,
+   def_int,ss_stat},
+@@ -1159,7 +1165,10 @@ default_t defaults[] =
+    def_str,ss_none},
+   {"gl_motionblur_att_c", {NULL,&motion_blur.str_att_c}, {0,"0.9"},UL,UL,
+    def_str,ss_none},
+-  {"gl_lightmode",{(int*)&gl_lightmode_default},{gl_lightmode_glboom},
++  /* Pinedra: fog based (a player missed Doom's light diminishing): the picture darkens with the
++   * distance as the game's own renderer did, through the GPU's fog; the engine's glboom kept each
++   * sector's light at every distance */
++  {"gl_lightmode",{(int*)&gl_lightmode_default},{gl_lightmode_fogbased},
+    gl_lightmode_glboom, gl_lightmode_last-1, def_int,ss_none},
+   {"gl_light_ambient", {&gl_light_ambient},  {20},1,255,
+    def_int,ss_stat},

@@ -1,0 +1,88 @@
+--- a/code/client/cl_keys.c
++++ b/code/client/cl_keys.c
+@@ -1366,12 +1366,49 @@
+ 
+ /*
+ ===================
++CL_PadMenuKey
++
++A game controller in the menus (Pinedra: MiSTer's pad), which know the keyboard's keys and the
++old joystick buttons but none of a controller's: the d-pad and the left stick as the arrows, A as
++Enter, B and Start as Escape. Key_SetCatcher clears the keys held when a menu opens or closes,
++so a press in the game and its release in a menu leave nothing held.
++===================
++*/
++static int CL_PadMenuKey( int key ) {
++	switch ( key ) {
++	case K_PAD0_DPAD_UP:
++	case K_PAD0_LEFTSTICK_UP:
++		return K_UPARROW;
++	case K_PAD0_DPAD_DOWN:
++	case K_PAD0_LEFTSTICK_DOWN:
++		return K_DOWNARROW;
++	case K_PAD0_DPAD_LEFT:
++	case K_PAD0_LEFTSTICK_LEFT:
++		return K_LEFTARROW;
++	case K_PAD0_DPAD_RIGHT:
++	case K_PAD0_LEFTSTICK_RIGHT:
++		return K_RIGHTARROW;
++	case K_PAD0_A:
++		return K_ENTER;
++	case K_PAD0_B:
++	case K_PAD0_START:
++		return K_ESCAPE;
++	default:
++		return key;
++	}
++}
++
++/*
++===================
+ CL_KeyEvent
+ 
+ Called by the system for both key up and key down events
+ ===================
+ */
+ void CL_KeyEvent (int key, qboolean down, unsigned time) {
++	if ( Key_GetCatcher( ) & KEYCATCH_UI )
++		key = CL_PadMenuKey( key );
++
+ 	if( down )
+ 		CL_KeyDownEvent( key, time );
+ 	else
+--- a/code/sdl/sdl_input.c
++++ b/code/sdl/sdl_input.c
+@@ -740,6 +740,9 @@
+ 			qboolean posAnalog = qfalse, negAnalog = qfalse;
+ 			int negKey = negMap[i];
+ 			int posKey = posMap[i];
++			// Pinedra: in a menu the left stick sends its directions' keys as well, which an analog
++			// binding never does (CL_KeyEvent makes them the arrows there)
++			qboolean menuKeys = i <= SDL_CONTROLLER_AXIS_LEFTY && ( Key_GetCatcher( ) & KEYCATCH_UI );
+ 
+ 			if (in_joystickUseAnalog->integer)
+ 			{
+@@ -781,19 +784,19 @@
+ 			// keyups first so they get overridden by keydowns later
+ 
+ 			// positive to negative/neutral -> keyup
+-			if (!posAnalog && posKey && oldAxis > 0 && axis <= 0)
++			if ((!posAnalog || menuKeys) && posKey && oldAxis > 0 && axis <= 0)
+ 				Com_QueueEvent(in_eventTime, SE_KEY, posKey, qfalse, 0, NULL);
+ 
+ 			// negative to positive/neutral -> keyup
+-			if (!negAnalog && negKey && oldAxis < 0 && axis >= 0)
++			if ((!negAnalog || menuKeys) && negKey && oldAxis < 0 && axis >= 0)
+ 				Com_QueueEvent(in_eventTime, SE_KEY, negKey, qfalse, 0, NULL);
+ 
+ 			// negative/neutral to positive -> keydown
+-			if (!posAnalog && posKey && oldAxis <= 0 && axis > 0)
++			if ((!posAnalog || menuKeys) && posKey && oldAxis <= 0 && axis > 0)
+ 				Com_QueueEvent(in_eventTime, SE_KEY, posKey, qtrue, 0, NULL);
+ 
+ 			// positive/neutral to negative -> keydown
+-			if (!negAnalog && negKey && oldAxis >= 0 && axis < 0)
++			if ((!negAnalog || menuKeys) && negKey && oldAxis >= 0 && axis < 0)
+ 				Com_QueueEvent(in_eventTime, SE_KEY, negKey, qtrue, 0, NULL);
+ 
+ 			stick_state.oldaaxes[i] = axis;

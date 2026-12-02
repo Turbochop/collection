@@ -1,0 +1,101 @@
+--- a/code/renderergl1/tr_shade.c
++++ b/code/renderergl1/tr_shade.c
+@@ -404,14 +404,77 @@
+ Perform dynamic lighting with another rendering pass
+ ===================
+ */
++#if defined(__ARM_NEON)
++#include <arm_neon.h>
++
++#define DLIGHT_ALIGN __attribute__((aligned(16)))
++
++/*
++ * ProjectDlightTexture's vertex loop four vertices at a time, as far as whole fours go; the scalar
++ * loop does the rest. The same operations in the same order; R_Ftol's rounding to nearest as an
++ * addition of 1.5 * 2^23, whose low byte is the color's byte. Only with r_dlightBacks on: off, a
++ * back-facing vertex keeps the modulation of the vertex before it, which lanes do not.
++ */
++static int DlightVertexes_neon( const vec3_t origin, float radius, float scale, const vec3_t floatColor,
++		float (*texCoords)[2], byte (*colors)[4], byte *clipBits ) {
++	const float32x4_t ox = vdupq_n_f32( origin[0] ), oy = vdupq_n_f32( origin[1] ), oz = vdupq_n_f32( origin[2] );
++	const float32x4_t vscale = vdupq_n_f32( scale ), vradius = vdupq_n_f32( radius );
++	const float32x4_t vnradius = vdupq_n_f32( -radius ), vhradius = vdupq_n_f32( radius * 0.5f );
++	const float32x4_t zero = vdupq_n_f32( 0.0f ), half = vdupq_n_f32( 0.5f ), one = vdupq_n_f32( 1.0f );
++	const float32x4_t two = vdupq_n_f32( 2.0f ), magic = vdupq_n_f32( 12582912.0f );
++	const uint32x4_t low = vdupq_n_u32( 0xff ), alpha = vdupq_n_u32( 0xff000000u );
++	int i;
++
++	for ( i = 0 ; i + 4 <= tess.numVertexes ; i += 4 ) {
++		float32x4x4_t p = vld4q_f32( tess.xyz[i] );
++		float32x4_t dx = vsubq_f32( ox, p.val[0] );
++		float32x4_t dy = vsubq_f32( oy, p.val[1] );
++		float32x4_t dz = vsubq_f32( oz, p.val[2] );
++		float32x4x2_t st;
++		uint32x4_t clip, above, below, r, g, b;
++		float32x4_t adz, modulate;
++
++		st.val[0] = vaddq_f32( half, vmulq_f32( dx, vscale ) );
++		st.val[1] = vaddq_f32( half, vmulq_f32( dy, vscale ) );
++		vst2q_f32( texCoords[i], st );
++
++		// 1, 2: s below 0, above 1; 4, 8: t; 16, 32: above the light's height, below
++		above = vcgtq_f32( dz, vradius );
++		below = vcltq_f32( dz, vnradius );
++		clip = vandq_u32( vcltq_f32( st.val[0], zero ), vdupq_n_u32( 1 ) );
++		clip = vorrq_u32( clip, vandq_u32( vcgtq_f32( st.val[0], one ), vdupq_n_u32( 2 ) ) );
++		clip = vorrq_u32( clip, vandq_u32( vcltq_f32( st.val[1], zero ), vdupq_n_u32( 4 ) ) );
++		clip = vorrq_u32( clip, vandq_u32( vcgtq_f32( st.val[1], one ), vdupq_n_u32( 8 ) ) );
++		clip = vorrq_u32( clip, vandq_u32( above, vdupq_n_u32( 16 ) ) );
++		clip = vorrq_u32( clip, vandq_u32( below, vdupq_n_u32( 32 ) ) );
++		vst1_lane_u32( (uint32_t *)( clipBits + i ),
++				vreinterpret_u32_u8( vmovn_u16( vcombine_u16( vmovn_u32( clip ), vmovn_u32( clip ) ) ) ), 0 );
++
++		// the strength by the height
++		adz = vabsq_f32( dz );
++		modulate = vmulq_f32( vmulq_f32( two, vsubq_f32( vradius, adz ) ), vscale );
++		modulate = vbslq_f32( vcltq_f32( adz, vhradius ), one, modulate );
++		modulate = vbslq_f32( vorrq_u32( above, below ), zero, modulate );
++
++		r = vandq_u32( vreinterpretq_u32_f32( vaddq_f32( vmulq_n_f32( modulate, floatColor[0] ), magic ) ), low );
++		g = vandq_u32( vreinterpretq_u32_f32( vaddq_f32( vmulq_n_f32( modulate, floatColor[1] ), magic ) ), low );
++		b = vandq_u32( vreinterpretq_u32_f32( vaddq_f32( vmulq_n_f32( modulate, floatColor[2] ), magic ) ), low );
++		vst1q_u32( (uint32_t *)colors[i], vorrq_u32( vorrq_u32( r, vshlq_n_u32( g, 8 ) ), vorrq_u32( vshlq_n_u32( b, 16 ), alpha ) ) );
++	}
++	return i;
++}
++#else
++#define DLIGHT_ALIGN
++#endif
++
+ static void ProjectDlightTexture_scalar( void ) {
+ 	int		i, l;
+ 	vec3_t	origin;
+ 	float	*texCoords;
+ 	byte	*colors;
+-	byte	clipBits[SHADER_MAX_VERTEXES];
+-	float	texCoordsArray[SHADER_MAX_VERTEXES][2];
+-	byte	colorArray[SHADER_MAX_VERTEXES][4];
++	byte	clipBits[SHADER_MAX_VERTEXES] DLIGHT_ALIGN;
++	float	texCoordsArray[SHADER_MAX_VERTEXES][2] DLIGHT_ALIGN;
++	byte	colorArray[SHADER_MAX_VERTEXES][4] DLIGHT_ALIGN;
+ 	glIndex_t	hitIndexes[SHADER_MAX_INDEXES];
+ 	int		numIndexes;
+ 	float	scale;
+@@ -460,7 +523,16 @@
+ 			floatColor[2] = dl->color[2] * 255.0f;
+ 		}
+ 
+-		for ( i = 0 ; i < tess.numVertexes ; i++, texCoords += 2, colors += 4 ) {
++		i = 0;
++#if defined(__ARM_NEON)
++		if ( r_dlightBacks->integer ) {
++			i = DlightVertexes_neon( origin, radius, scale, floatColor, texCoordsArray, colorArray, clipBits );
++			texCoords += 2 * i;
++			colors += 4 * i;
++			backEnd.pc.c_dlightVertexes += i;
++		}
++#endif
++		for ( ; i < tess.numVertexes ; i++, texCoords += 2, colors += 4 ) {
+ 			int		clip = 0;
+ 			vec3_t	dist;
+ 			

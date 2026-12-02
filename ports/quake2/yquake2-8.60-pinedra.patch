@@ -1,0 +1,29 @@
+--- a/src/backends/unix/main.c
++++ b/src/backends/unix/main.c
+@@ -110,9 +110,11 @@
+ 		}
+ 	}
+ 
+-#ifndef __HAIKU__
++#if !defined(__HAIKU__) && !defined(PINEDRA)
+ 	/* Prevent running Quake II as root. Only very mad
+-	   minded or stupid people even think about it. :) */
++	   minded or stupid people even think about it. :)
++	   (Not on the MiSTer: everything runs as root there, and the
++	   Pinedra driver needs /dev/mem.) */
+ 	if (getuid() == 0)
+ 	{
+ 		printf("Quake II shouldn't be run as root! Backing out to save your ass. If\n");
+--- a/src/client/refresh/gl1/header/local.h
++++ b/src/client/refresh/gl1/header/local.h
+@@ -74,8 +74,8 @@
+ /* fall over */
+ #define ROLL 2
+ 
+-#if defined(USE_SDL3) || defined(YQ2_GL1_GLES)
+-// Use internal lookup table instead of SDL2 hw gamma funcs for GL1/GLES1
++#if defined(USE_SDL3) || defined(YQ2_GL1_GLES) || defined(PINEDRA)
++// Use internal lookup table instead of SDL2 hw gamma funcs for GL1/GLES1 (and Pinedra)
+ #define GL1_GAMMATABLE
+ #endif
+ 

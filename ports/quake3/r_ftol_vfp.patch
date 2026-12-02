@@ -1,0 +1,128 @@
+diff --git a/code/renderercommon/tr_common.h b/code/renderercommon/tr_common.h
+index 955d4018..c3ef75db 100644
+--- a/code/renderercommon/tr_common.h
++++ b/code/renderercommon/tr_common.h
+@@ -71,6 +71,21 @@ typedef struct image_s {
+ #define LIGHTMAP_NONE       -1
+ 
+ extern	refimport_t		ri;
++
++#if defined(__arm__) && defined(__ARM_FP)
++// ri.ftol is lrintf through a pointer, on ARMv7 a call into libm (Pinedra GPU port: 13 % of
++// a CPU-bound game's main thread at 640 x 480): one VFP conversion in the current rounding mode
++// (to nearest) instead, the same result.
++static ID_INLINE long R_Ftol( float f ) {
++	float t;
++	long i;
++	__asm__( "vcvtr.s32.f32 %1, %2\n\tvmov %0, %1" : "=r" (i), "=&t" (t) : "t" (f) );
++	return i;
++}
++#else
++#define R_Ftol ri.ftol
++#endif
++
+ extern glconfig_t	glConfig;		// outside of TR since it shouldn't be cleared during ref re-init
+ 
+ // These variables should live inside glConfig but can't because of
+diff --git a/code/renderergl1/tr_light.c b/code/renderergl1/tr_light.c
+index 2848c21b..3202c4c1 100644
+--- a/code/renderergl1/tr_light.c
++++ b/code/renderergl1/tr_light.c
+@@ -382,9 +382,9 @@ void R_SetupEntityLighting( const trRefdef_t *refdef, trRefEntity_t *ent ) {
+ 	}
+ 
+ 	// save out the byte packet version
+-	((byte *)&ent->ambientLightInt)[0] = ri.ftol(ent->ambientLight[0]);
+-	((byte *)&ent->ambientLightInt)[1] = ri.ftol(ent->ambientLight[1]);
+-	((byte *)&ent->ambientLightInt)[2] = ri.ftol(ent->ambientLight[2]);
++	((byte *)&ent->ambientLightInt)[0] = R_Ftol(ent->ambientLight[0]);
++	((byte *)&ent->ambientLightInt)[1] = R_Ftol(ent->ambientLight[1]);
++	((byte *)&ent->ambientLightInt)[2] = R_Ftol(ent->ambientLight[2]);
+ 	((byte *)&ent->ambientLightInt)[3] = 0xff;
+ 	
+ 	// transform the direction to local space
+diff --git a/code/renderergl1/tr_mesh.c b/code/renderergl1/tr_mesh.c
+index 4cdd9fc2..fc2a82d3 100644
+--- a/code/renderergl1/tr_mesh.c
++++ b/code/renderergl1/tr_mesh.c
+@@ -214,7 +214,7 @@ int R_ComputeLOD( trRefEntity_t *ent ) {
+ 		}
+ 
+ 		flod *= tr.currentModel->numLods;
+-		lod = ri.ftol(flod);
++		lod = R_Ftol(flod);
+ 
+ 		if ( lod < 0 )
+ 		{
+diff --git a/code/renderergl1/tr_shade.c b/code/renderergl1/tr_shade.c
+index 57e196d0..7743544d 100644
+--- a/code/renderergl1/tr_shade.c
++++ b/code/renderergl1/tr_shade.c
+@@ -508,9 +508,9 @@ static void ProjectDlightTexture_scalar( void ) {
+ 				}
+ 			}
+ 			clipBits[i] = clip;
+-			colors[0] = ri.ftol(floatColor[0] * modulate);
+-			colors[1] = ri.ftol(floatColor[1] * modulate);
+-			colors[2] = ri.ftol(floatColor[2] * modulate);
++			colors[0] = R_Ftol(floatColor[0] * modulate);
++			colors[1] = R_Ftol(floatColor[1] * modulate);
++			colors[2] = R_Ftol(floatColor[2] * modulate);
+ 			colors[3] = 255;
+ 		}
+ 
+diff --git a/code/renderergl1/tr_shade_calc.c b/code/renderergl1/tr_shade_calc.c
+index 3bf60e73..21f45412 100644
+--- a/code/renderergl1/tr_shade_calc.c
++++ b/code/renderergl1/tr_shade_calc.c
+@@ -702,7 +702,7 @@ void RB_CalcWaveColor( const waveForm_t *wf, unsigned char *dstColors )
+ 		glow = 1;
+ 	}
+ 
+-	v = ri.ftol(255 * glow);
++	v = R_Ftol(255 * glow);
+ 	color[0] = color[1] = color[2] = v;
+ 	color[3] = 255;
+ 	v = *(int *)color;
+@@ -1117,19 +1117,19 @@ static void RB_CalcDiffuseColor_scalar( unsigned char *colors )
+ 			*(int *)&colors[i*4] = ambientLightInt;
+ 			continue;
+ 		} 
+-		j = ri.ftol(ambientLight[0] + incoming * directedLight[0]);
++		j = R_Ftol(ambientLight[0] + incoming * directedLight[0]);
+ 		if ( j > 255 ) {
+ 			j = 255;
+ 		}
+ 		colors[i*4+0] = j;
+ 
+-		j = ri.ftol(ambientLight[1] + incoming * directedLight[1]);
++		j = R_Ftol(ambientLight[1] + incoming * directedLight[1]);
+ 		if ( j > 255 ) {
+ 			j = 255;
+ 		}
+ 		colors[i*4+1] = j;
+ 
+-		j = ri.ftol(ambientLight[2] + incoming * directedLight[2]);
++		j = R_Ftol(ambientLight[2] + incoming * directedLight[2]);
+ 		if ( j > 255 ) {
+ 			j = 255;
+ 		}
+diff --git a/code/renderergl1/tr_sky.c b/code/renderergl1/tr_sky.c
+index 2f5f7786..3976407f 100644
+--- a/code/renderergl1/tr_sky.c
++++ b/code/renderergl1/tr_sky.c
+@@ -573,10 +573,10 @@ static void FillCloudBox( const shader_t *shader, int stage )
+ 			continue;
+ 		}
+ 
+-		sky_mins_subd[0] = ri.ftol(sky_mins[0][i] * HALF_SKY_SUBDIVISIONS);
+-		sky_mins_subd[1] = ri.ftol(sky_mins[1][i] * HALF_SKY_SUBDIVISIONS);
+-		sky_maxs_subd[0] = ri.ftol(sky_maxs[0][i] * HALF_SKY_SUBDIVISIONS);
+-		sky_maxs_subd[1] = ri.ftol(sky_maxs[1][i] * HALF_SKY_SUBDIVISIONS);
++		sky_mins_subd[0] = R_Ftol(sky_mins[0][i] * HALF_SKY_SUBDIVISIONS);
++		sky_mins_subd[1] = R_Ftol(sky_mins[1][i] * HALF_SKY_SUBDIVISIONS);
++		sky_maxs_subd[0] = R_Ftol(sky_maxs[0][i] * HALF_SKY_SUBDIVISIONS);
++		sky_maxs_subd[1] = R_Ftol(sky_maxs[1][i] * HALF_SKY_SUBDIVISIONS);
+ 
+ 		if ( sky_mins_subd[0] < -HALF_SKY_SUBDIVISIONS ) 
+ 			sky_mins_subd[0] = -HALF_SKY_SUBDIVISIONS;

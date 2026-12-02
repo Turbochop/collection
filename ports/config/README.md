@@ -1,0 +1,166 @@
+# Pinedra Collection
+
+Pinedra Collection is the launcher that runs on the Pinedra core: a grid of the games, their installs
+and settings, the system's settings, a music player, over a 3D scene in the logo's linework. It is C99
+with SDL2 and OpenGL 1.x, drawn by the Pinedra GPU like the games, at 640 x 480 by default (a 15 kHz
+CRT shows it whole) or at 1280 x 720 on HDMI.
+
+## What it does
+
+- **Games.** The games' pictures in a grid, each made from the game's own files on the card (a title
+  screen, a menu background, a logo); nothing of a game comes with Pinedra. A game that cannot start yet
+  shows its state (NO DATA, DEMO, INSTALL, NEEDS GAME, MISSING). A game's page has Launch (or Install
+  game files, Get the demo, Get the game), its settings, a description, its data, size and drive.
+- **Install game files** from the player's own copy, put into `/media/fat/pinedra/install/` in any
+  layout: a folder copied from a GOG or Steam installation, the game's folders alone, a CD's files, a
+  GOG setup file (listed and unpacked with innoextract), a `.7z` archive (7-Zip's `7zr`), a CD image
+  (its audio tracks encoded to Ogg Vorbis by `cdrip`). Rules per game find the files by name and place;
+  they are moved (a rename on the same drive), never written over a file that is there.
+- **Free downloads.** Get the demo and Get the game download shareware and freeware from their original
+  hosts and check each file's SHA-256 (the shareware episodes of Quake, Doom, Heretic and Duke Nukem 3D,
+  the Quake III Arena demo, Cave Story, GLExcess's textures and soundtrack). Ports by others are
+  downloaded from their authors' GitHub at the pinned release and installed by the author's own setup.
+- **Engines with their games.** A game's engine is installed when its data is, from the offline
+  package or update_all's database (`pinedra_engine.py`, `ports/launcher`).
+- **Per-game settings**, saved at once into `settings/GAME.cfg`: Resolution (480 x 360 to 1920 x 1080,
+  and 640 x 240 for a 15 kHz CRT), Vertical sync, Show FPS, Frame rate (fixed HDMI rates from 25 to
+  100), Textures (32 bit, Smart 16 bit, 16 bit), Mipmaps, Analog video, and where a game has them Auto
+  download, Selected Add-on and Version. Game files shows where the data folder is, with Move and
+  Delete. The resolution goes into the game's own configuration file once it has one (`gamecfg.c`).
+- **Settings** in categories. General: Size warning, Menu folder, Processor clock (tested before it is
+  kept), Performance overlay, Start animation. Display: Collection's own screen, the analog video
+  settings (Analog video, 15 kHz lines, 15 kHz refresh, VSync follows), Full screen, and the CRT's
+  visible area, picture position and flicker filter. Storage: Default games folder. Music Player.
+- **Music player.** The installed games' own music from their files: folders of Ogg Vorbis, MP3 or WAV,
+  the music in Quake III's `.pk3` archives, the Doom engine's MUS and MIDI lumps (MUS turned into MIDI),
+  Duke Nukem 3D's MIDI files, Heretic's and Hexen's music through their OPL player (`ports/hexen`). MIDI
+  plays through the runtime's SDL2_mixer and Timidity with the instruments in
+  `/media/fat/pinedra/timidity/`. The Visualizer button opens projectM (`ports/projectm`).
+- **Data folders.** Each game's own files and everything it writes (configuration, saves, screenshots)
+  live in `games/pinedra/<dir>/` on the SD card, a USB drive or the network share (`/media/fat/cifs`);
+  the package's files (engine, scripts) stay in `/media/fat/pinedra/<dir>/`. Default games folder says
+  where new installs go; Move takes one game's folder elsewhere.
+- **MiSTer's menu.** A folder "_Pinedra GPU" (shown as "Pinedra GPU"; at the menu's top, or inside one of the menu's own folders:
+  General, Menu folder) with Collection's shortcut and one `.mgl` shortcut per game whose data is there.
+  Every game runs on Collection's core, loaded under the game's own core name (the shortcut's
+  `<setname>`: `p_` and the game's name; gibletto's ports keep his names), so MiSTer keeps its per-core
+  settings apart.
+- **The OSD.** For Collection and its games the core's analog video lines are Collection's settings
+  (Settings, Display), held in the core at every load; a game's OSD offers Quit to Pinedra Collection.
+- **Guide, What's new, System, About.** The player's guide and the changelog as the package installs
+  them (`pinedra/README.md`, `pinedra/CHANGELOG.txt`); What's new opens by itself after an update. System
+  shows the versions, the free space, the CPU and its clock, and saves a bug report (`bugreport.sh`).
+
+Controls: the arrows or the d-pad move, Enter or A chooses, Escape or B goes back, Page Up/Down, Q/E or
+the shoulder buttons change the page, P or Start plays the chosen game, F or Y switches the grid between
+all games and the installed ones.
+
+## Source files
+
+| File | What |
+|---|---|
+| `config.c` | The program: the games, their settings, the pages, input, the menu's shortcuts, the OSD settings, the error screen |
+| `ui.c`, `ui.h` | The drawing: one vertex batch for shapes and text, DejaVu Sans rasterised at the window's pixel size by stb_truetype |
+| `scene.c`, `scene.h` | The 3D scene behind the menus: a grid floor, wireframe polyhedra in yellow and white lines, dust |
+| `install.c`, `install.h` | Install game files: the rules per game, GOG setup files, 7z archives, CD images, the downloads, the moving and unpacking in a thread of its own |
+| `art.c`, `art.h` | The games' pictures from their own files: Quake's PAK, Doom's WAD, Build's GRP, ZIP; PCX, LMP, Doom patches, Build ART tiles, JPEG, PNG, TGA, BMP (stb_image); kept as JPEG |
+| `gamecfg.c`, `gamecfg.h` | A game's window size in the game's own configuration file, as each engine writes it |
+| `music.c`, `music.h` | The music player: where each game keeps its music, MUS as MIDI, playing through SDL2_mixer (opened with `dlopen`) |
+| `addons.c`, `addons.h` | The add-ons of the Doom-engine games: which WADs, folders and DeHackEd patches in `addons/` fit which game, read from the WAD's directory |
+| `storage.c`, `storage.h` | The MiSTer's drives: the SD card, USB drives `/media/usb0` to `usb7`, the network share; names and free space |
+| `gdrom.c`, `gdrom.h` | A Dreamcast GD-ROM's files from a `.cue`, `.gdi` or `.iso` image or a copied disc, read-only (for gibletto's ports) |
+| `clock.c`, `clock.h` | The processor clock's test: two workers whose results must match the board's own clock's |
+| `cdrip.c` | `cdrip [-j JOBS] CUE OUTDIR [QUALITY]`: a CD image's audio tracks as Ogg Vorbis files |
+| `res.h`, `hz.h` | The Resolution menu's places and which Frame rate options a TV is offered |
+| `build.sh`, `run.sh`, `VERSION` | The build, the start on the MiSTer, Collection's own version (SemVer) |
+| `tests/` | The host tests |
+
+## The per-title tables
+
+Each title has entries in tables across the sources: `config.c` (`GAMES`: id, name, folders, start
+script, engine, data files; the core names, descriptions and settings defaults), `install.c` (the
+install rules, the downloads, the CD music, the sizes), `art.c` (the picture recipes), `gamecfg.c`
+(the configuration file and its size lines) and `music.c` (where the music lies). `CONTRIBUTING.md`
+lists what a new title needs.
+
+Each table ends with a hook:
+
+```c
+#ifdef PND_OVERLAY
+#include "overlay/config_games.inc"
+#endif
+```
+
+A downstream build can add titles there from files of its own (`overlay/*.inc` beside the sources)
+without changing the public tables. A public build never defines `PND_OVERLAY`.
+
+## Where it keeps things
+
+| Path | What |
+|---|---|
+| `/media/fat/pinedra/settings/GAME.cfg` | A game's settings, `key=value` lines, read by its `run.sh` through `settings.sh` |
+| `/media/fat/pinedra/settings/all.cfg` | What holds for every game and Collection (the CRT and analog video settings, the clock, the start animation) |
+| `/media/fat/pinedra/settings/config.cfg` | Collection's own (its screen size) |
+| `/media/fat/pinedra/settings/paths.cfg` | `menu=` the menu folder's place, `games=` the default games folder, `data.DIR=` each game's data folder |
+| `/media/fat/pinedra/settings/last`, `news`, `view.cfg`, `input.cfg`, `art/` | The game that ran last, the changelog seen, the grid's view, the input hints, the pictures kept |
+| `/media/fat/games/pinedra/<dir>/` | A game's data folder by default (a USB drive's or the share's `games/pinedra/<dir>` comes first) |
+| `/media/fat/pinedra/install/` | The install folder |
+
+## Building
+
+```sh
+./build.sh work                    # from the repository's top: the runtime, then Pinedra Collection
+bash ports/config/build.sh work    # Collection alone, once work/runtime/ is there
+```
+
+`build.sh WORKDIR` builds in the `pinedra-arm` container (the runtime dev bundle's
+`toolchain/Dockerfile`) against the runtime's SDL2, `libGL.so.1` and headers. It fetches its
+components at pinned commits: stb (stb_truetype, stb_image, stb_image_write), innoextract (linked
+statically against Boost, liblzma, libbz2 and zlib), lhasa 0.6.0's `lha` (the Quake shareware's LHA
+archive) and 7-Zip 26.06's `7zr` (the 7z format alone); `cdrip` links libvorbis and libogg. Out:
+`WORKDIR/config-mister/` with `pinedra-config`, `run.sh`, `innoextract`, `lha`, `7zr`, `cdrip`, `fonts/`
+(DejaVu Sans) and the components' licences, for `/media/fat/pinedra/config/`.
+
+## Running
+
+`run.sh` starts `pinedra-config` with the runtime's libraries, the start animation off and its own
+processor clock (`PND_CPU_FORCE=0`); `hud=1` (2 or 3) written by hand into `settings/config.cfg` gives
+Collection the driver's performance overlay.
+
+```
+pinedra-config [--size WxH] [--root DIR] [--demo KEYS --capture DIR]
+pinedra-config --sync-menu [--root DIR]
+pinedra-config --error NAME STATUS LOG
+```
+
+- `--size WxH`: a window of that size, whatever the Screen setting says. `--root DIR`: another tree in
+  place of `/media/fat/pinedra` (its parent then stands for `/media/fat`).
+- `--sync-menu`: the menu folder and each game's shortcut in or out by its data, without a window; the
+  daemon, `pinedra_setup.sh` and the offline installer run it.
+- `--error NAME STATUS LOG`: the daemon's error screen after a game ended with a status other than 0:
+  how it ended, the log's last lines, Back to the menu and Save a bug report.
+- `--demo KEYS --capture DIR`: plays a comma-separated list of keys (`up`, `down`, `left`, `right`,
+  `ok`, `back`, `prev`, `next`, `play`, `view`, `wait`, `shot`, `fshot`, `frame`, `sleep`, `pad`,
+  `keys`) at a fixed pace and writes a PPM picture into `DIR` at each `shot` and `fshot`. On a PC with
+  Mesa it runs without a window under `SDL_VIDEODRIVER=offscreen`. A `--demo` run saves settings and
+  the games' own configuration files as the player would, so point `--root` at a copy when that
+  matters. `PND_CONFIG_NOSCENE=1` leaves the 3D scene out.
+
+## Testing
+
+```sh
+cd ports/config && bash tests/run.sh
+```
+
+The host tests build with a plain C compiler and include the source they test:
+
+| Test | Checks |
+|---|---|
+| `insttest.c` | The install rules: `insttest ROOT GAME DIR TOOLS [install]` prints a game's plan and runs it |
+| `hh_install.sh` | Hexen's, Deathkings' and Heretic's install plans against the real listing of GOG's setup file (`hh-gog-setup.list`, through a stand-in innoextract) |
+| `addontest.c`, `addons_test.sh` | Which `addons/` entries each Doom-engine game is offered, and the arguments the Doom and Hexen ports' `run.sh` give their engines (`doom-gog-setup.list`; `ADDON_WADS=DIR` adds real add-ons) |
+| `artfmt.c` | The picture containers and formats on files made by the test |
+| `hztest.c` | The Frame rate options offered for each kind of TV |
+| `restest.c` | The Resolution menu with its 640 x 240 entry |
+| `musictest.c` | The music lists and the MUS to MIDI converter (`list`, `mid`, `wav`; `play` on a MiSTer) |
+| `arttest.c`, `gdtest.c` | Tools on real files: the pictures from a tree of Pinedra's files, a disc folder's files |

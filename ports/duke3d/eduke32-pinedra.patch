@@ -1,0 +1,667 @@
+diff --git a/GNUmakefile b/GNUmakefile
+index cd40abdd..a878433c 100644
+--- a/GNUmakefile
++++ b/GNUmakefile
+@@ -577,7 +577,7 @@ ifneq (0,$(LUNATIC))
+ endif
+ 
+ ifeq ($(SUBPLATFORM),LINUX)
+-    LIBS += -lFLAC -lvorbisfile -lvorbis -logg
++    LIBS += -Wl,-Bstatic -lvorbisfile -lvorbis -logg -Wl,-Bdynamic
+ endif
+ 
+ ifeq ($(PLATFORM),BSD)
+@@ -599,7 +599,7 @@ ifeq ($(PLATFORM),DARWIN)
+ endif
+ 
+ ifeq ($(PLATFORM),WINDOWS)
+-    LIBS += -lFLAC -lvorbisfile -lvorbis -logg
++    LIBS += -Wl,-Bstatic -lvorbisfile -lvorbis -logg -Wl,-Bdynamic
+     duke3d_game_objs += winbits.cpp
+     duke3d_game_rsrc_objs += gameres.rc
+     duke3d_editor_rsrc_objs += buildres.rc
+diff --git a/source/build/include/baselayer.h b/source/build/include/baselayer.h
+index d0d18416..0d882c03 100644
+--- a/source/build/include/baselayer.h
++++ b/source/build/include/baselayer.h
+@@ -185,6 +185,7 @@ extern int32_t inputchecked;
+ int32_t inittimer(int32_t);
+ void uninittimer(void);
+ void sampletimer(void);
++double timerfrac(void);  // Pinedra: sdlayer.cpp
+ #if defined RENDERTYPESDL && !defined LUNATIC
+ static FORCE_INLINE uint32_t getticks(void) { return (uint32_t)SDL_GetTicks(); }
+ #else
+diff --git a/source/build/src/engine.cpp b/source/build/src/engine.cpp
+index c1736544..3fd5ce27 100644
+--- a/source/build/src/engine.cpp
++++ b/source/build/src/engine.cpp
+@@ -9854,6 +9854,12 @@ int32_t setgamemode(char davidoption, int32_t daxdim, int32_t daydim, int32_t da
+     g_lastpalettesum = 0;
+     if (setvideomode(daxdim,daydim,dabpp,davidoption) < 0) return -1;
+ 
++    // Pinedra: the size the mode got. Full screen, setvideomode takes the nearest size the display
++    // lists and tells nobody (960 x 540 asked for became 800 x 600), and the engine went on to
++    // draw for the size it had asked for: the picture cut at the right, the frame counter outside.
++    daxdim = xres;
++    daydim = yres;
++
+     // Workaround possible bugs in the GL driver
+     makeasmwriteable();
+ 
+diff --git a/source/build/src/polymost.cpp b/source/build/src/polymost.cpp
+index 3f1a095b..ba872ab9 100644
+--- a/source/build/src/polymost.cpp
++++ b/source/build/src/polymost.cpp
+@@ -3098,7 +3098,9 @@ static void polymost_drawalls(int32_t const bunch)
+                 xtex.d = xtex.v = 0;
+                 ytex.d = ytex.u = 0;
+                 otex.d = dd;
+-                xtex.u = otex.d * (t * (float)((uint64_t)(xdimscale * yxaspect) * viewingrange)) *
++                // Pinedra: the product in 64 bits, not 32 (it is about 320 * 2^32 / xdimen: past 2^31 below 640
++                // pixels wide, where the parallax sky came out smeared, a CRT's visible area under 100 %)
++                xtex.u = otex.d * (t * (float)((uint64_t)xdimscale * (uint64_t)yxaspect * viewingrange)) *
+                          (1.f / (16384.f * 65536.f * 65536.f * 5.f * 1024.f));
+                 ytex.v = vv[1];
+                 otex.v = r_parallaxskypanning ? vv[0] + dd*(float)sec->floorypanning*(float)i*(1.f/256.f) : vv[0];
+@@ -3430,7 +3432,9 @@ static void polymost_drawalls(int32_t const bunch)
+                 xtex.d = xtex.v = 0;
+                 ytex.d = ytex.u = 0;
+                 otex.d = dd;
+-                xtex.u = otex.d * (t * (float)((uint64_t)(xdimscale * yxaspect) * viewingrange)) *
++                // Pinedra: the product in 64 bits, not 32 (it is about 320 * 2^32 / xdimen: past 2^31 below 640
++                // pixels wide, where the parallax sky came out smeared, a CRT's visible area under 100 %)
++                xtex.u = otex.d * (t * (float)((uint64_t)xdimscale * (uint64_t)yxaspect * viewingrange)) *
+                          (1.f / (16384.f * 65536.f * 65536.f * 5.f * 1024.f));
+                 ytex.v = vv[1];
+                 otex.v = r_parallaxskypanning ? vv[0] + dd*(float)sec->ceilingypanning*(float)i*(1.f/256.f) : vv[0];
+diff --git a/source/build/src/sdlayer.cpp b/source/build/src/sdlayer.cpp
+index 57f65bd8..d3935618 100644
+--- a/source/build/src/sdlayer.cpp
++++ b/source/build/src/sdlayer.cpp
+@@ -991,6 +991,7 @@ void releaseallbuttons(void)
+ 
+ static uint32_t timerfreq;
+ static uint32_t timerlastsample;
++static uint64_t pnd_timerbase;  // Pinedra: the high-resolution counter at inittimer
+ int32_t timerticspersec=0;
+ static double msperu64tick = 0;
+ static void(*usertimercallback)(void) = NULL;
+@@ -1013,7 +1014,9 @@ int32_t inittimer(int32_t tickspersecond)
+ 
+     timerfreq = 1000;
+     timerticspersec = tickspersecond;
+-    timerlastsample = SDL_GetTicks() * timerticspersec / timerfreq;
++    // Pinedra: the ticks from the high-resolution counter (see timerfrac below)
++    pnd_timerbase = SDL_GetPerformanceCounter();
++    timerlastsample = 0;
+ 
+     usertimercallback = NULL;
+ 
+@@ -1037,12 +1040,27 @@ void uninittimer(void)
+ //
+ // sampletimer() -- update totalclock
+ //
++// Pinedra: the fraction of a tick the time was past totalclock when it was last sampled. The game
++// draws a frame between two of its 30 states a second by how far totalclock is past the last one,
++// and totalclock has 120 ticks a second: four places for a frame to be in, so a screen's 60 frames
++// a second moved by one, two or three of them from frame to frame (a stutter in every movement
++// with the vertical sync on, each frame shown once and in order). With the fraction a frame is
++// drawn where its sample's time is. (The time of the sample, not of the call: the game's states
++// are computed up to the sample, and a later time would be past the newest one.)
++static double pnd_timerfrac;
++double timerfrac(void)
++{
++    return pnd_timerfrac;
++}
++
+ void sampletimer(void)
+ {
+     if (!timerfreq) return;
+ 
+-    int64_t i = SDL_GetTicks();
+-    int32_t n = tabledivide64(i * timerticspersec, timerfreq) - timerlastsample;
++    uint64_t const i = SDL_GetPerformanceCounter() - pnd_timerbase;
++    uint64_t const whole = i * timerticspersec / SDL_GetPerformanceFrequency();
++    int32_t n = (int32_t)whole - timerlastsample;
++    pnd_timerfrac = (double)i * timerticspersec / (double)SDL_GetPerformanceFrequency() - (double)whole;
+ 
+     if (n <= 0) return;
+ 
+diff --git a/source/duke3d/src/_functio.h b/source/duke3d/src/_functio.h
+index ad816855..7786d24b 100644
+--- a/source/duke3d/src/_functio.h
++++ b/source/duke3d/src/_functio.h
+@@ -322,73 +322,49 @@ static const char * joystickdigitaldefaults[MAXJOYDIGITAL] =
+    {
+    };
+ #else
++// Pinedra: the MiSTer gamepad (buttons A B X Y L R Select Start L2 R2 L3 R3, then the d-pad as
++// up, right, down, left at 12 to 15; the sticks' four axes), as Quake II's where the games
++// agree, and nothing on a double click. The engine's own defaults were a joystick's: fire,
++// strafe, run, open, and inventory, jump and crouch on double clicks.
+ static const char * joystickdefaults[MAXJOYBUTTONSANDHATS] =
+    {
+-   "Fire",
+-   "Strafe",
+-   "Run",
+-   "Open",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "Aim_Down",
+-   "Look_Right",
+-   "Aim_Up",
+-   "Look_Left",
++   "Jump",              // A
++   "Crouch",            // B
++   "Previous_Weapon",   // X
++   "Next_Weapon",       // Y
++   "Open",              // L
++   "Fire",              // R
++   "Inventory",         // Select
++   "",                  // Start: the menu (input.cpp)
++   "Quick_Kick",        // L2
++   "Fire",              // R2
++   "Inventory_Left",    // L3
++   "Inventory_Right",   // R3
++   "Move_Forward",      // d-pad up
++   "Turn_Right",        // d-pad right
++   "Move_Backward",     // d-pad down
++   "Turn_Left",         // d-pad left
+    };
+ 
+ 
+ static const char * joystickclickeddefaults[MAXJOYBUTTONSANDHATS] =
+    {
+    "",
+-   "Inventory",
+-   "Jump",
+-   "Crouch",
+    };
+ 
+ 
+ static const char * joystickanalogdefaults[MAXJOYAXES] =
+    {
+-   "analog_turning",
+-   "analog_moving",
+    "analog_strafing",
++   "analog_moving",
++   "analog_turning",
++   "analog_lookingupanddown",
+    };
+ 
+ 
+ static const char * joystickdigitaldefaults[MAXJOYDIGITAL] =
+    {
+    "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "",
+-   "Run",
+    };
+ #endif
+ 
+diff --git a/source/duke3d/src/config.cpp b/source/duke3d/src/config.cpp
+index 3ead450d..50f0aeb7 100644
+--- a/source/duke3d/src/config.cpp
++++ b/source/duke3d/src/config.cpp
+@@ -21,6 +21,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ //-------------------------------------------------------------------------
+ 
+ #include "duke3d.h"
++
++#define PND_STRAFE_SCALE 1820      // Pinedra: strafing's stick (axis 0), below
++#define PND_STRAFE_SATURATE 93750  // ... and its saturation: never (above the axis's 10000)
+ #include "scriplib.h"
+ #include "osdcmds.h"
+ #include "renderlayer.h"
+@@ -180,7 +183,9 @@ void CONFIG_SetDefaults(void)
+     ud.config.MouseBias = 0;
+     ud.config.MouseDeadZone = 0;
+     ud.config.MusicToggle = 1;
+-    ud.config.MusicVolume = 195;
++    // Pinedra: 128, not 195: the runtime's Timidity at the mixer's 97 of 128 clipped in the loud
++    // parts (EAWPats and FreePats alike, "Grabbag" in 0.2 % of its samples); at 64 nearly nothing
++    ud.config.MusicVolume = 128;
+     g_myAimMode = g_player[0].ps->aim_mode = 1;
+     ud.config.NumBits = 16;
+     ud.config.NumChannels = 2;
+@@ -320,9 +325,16 @@ void CONFIG_SetDefaults(void)
+     memset(ud.config.JoystickDigitalFunctions, -1, sizeof(ud.config.JoystickDigitalFunctions));
+     for (i=0; i<MAXJOYAXES; i++)
+     {
+-        ud.config.JoystickAnalogueScale[i] = DEFAULTJOYSTICKANALOGUESCALE;
++        // Pinedra: the right stick (turning, looking up and down: axes 2 and 3) at 15 % of the
++        // engine's scale; at the whole one a gamepad's stick turned too fast to aim with. Strafing
++        // (axis 0) at 1820 (0.2.2, tuned in play; at the engine's scale it was far too
++        // sensitive): the engine takes it as the speed itself, where moving (axis 1) is divided by
++        // 64, so at the whole scale the stick strafed at full speed as soon as it left the dead zone
++        ud.config.JoystickAnalogueScale[i] = i == 0 ? PND_STRAFE_SCALE : (i == 2 || i == 3) ? 9830 : DEFAULTJOYSTICKANALOGUESCALE;
+         ud.config.JoystickAnalogueDead[i] = DEFAULTJOYSTICKANALOGUEDEAD;
+-        ud.config.JoystickAnalogueSaturate[i] = DEFAULTJOYSTICKANALOGUESATURATE;
++        // Pinedra (0.2.2): strafing's saturation (never reached), tuned in play with the scale
++        // above: every player starts with these settings
++        ud.config.JoystickAnalogueSaturate[i] = i == 0 ? PND_STRAFE_SATURATE : DEFAULTJOYSTICKANALOGUESATURATE;
+         CONTROL_SetAnalogAxisScale(i, ud.config.JoystickAnalogueScale[i], controldevice_joystick);
+ 
+         ud.config.JoystickDigitalFunctions[i][0] = CONFIG_FunctionNameToNum(joystickdigitaldefaults[i*2]);
+@@ -501,6 +513,9 @@ void CONFIG_SetupJoystick(void)
+         Bsprintf(str,"JoystickAnalogScale%d",i);
+         scale = ud.config.JoystickAnalogueScale[i];
+         SCRIPT_GetNumber(ud.config.scripthandle, "Controls", str,&scale);
++        // Pinedra (0.2.2): a file from before holds strafing's old default, the whole scale: the new one
++        if (i == 0 && scale == DEFAULTJOYSTICKANALOGUESCALE)
++            scale = PND_STRAFE_SCALE;
+         ud.config.JoystickAnalogueScale[i] = scale;
+ 
+         Bsprintf(str,"JoystickAnalogDead%d",i);
+@@ -838,7 +853,8 @@ void CONFIG_WriteSetup(uint32_t flags)
+                 SCRIPT_PutString(ud.config.scripthandle, "Controls", buf, CONFIG_FunctionNumToName(ud.config.JoystickDigitalFunctions[dummy][1]));
+             }
+ 
+-            if (ud.config.JoystickAnalogueScale[dummy] != DEFAULTJOYSTICKANALOGUESCALE)
++            // Pinedra: always written (the default is not one value for every axis any more: a
++            // scale set back to the engine's would be read as the port's at the next start)
+             {
+                 Bsprintf(buf, "JoystickAnalogScale%d", dummy);
+                 SCRIPT_PutNumber(ud.config.scripthandle, "Controls", buf, ud.config.JoystickAnalogueScale[dummy], FALSE, FALSE);
+diff --git a/source/duke3d/src/demo.cpp b/source/duke3d/src/demo.cpp
+index e3d562af..a8dcbe29 100644
+--- a/source/duke3d/src/demo.cpp
++++ b/source/duke3d/src/demo.cpp
+@@ -831,13 +831,15 @@ nextdemo_nomenu:
+                         G_DisplayRest(j);
+ 
+                         Demo_RToc(t1, t2);
++
++                        // Pinedra: every profiled frame is shown (the engine drew them all into
++                        // one picture, shown with the status once a percent: a GPU got several
++                        // scenes as one frame). The status text is left out for it.
++                        nextpage();
+                     }
+ 
+                     totalclock = ototalclock+4;
+ 
+-                    // draw status
+-                    Demo_DisplayProfStatus();
+-
+                     if (handleevents_peekkeys())
+                         Demo_StopProfiling();
+                 }
+diff --git a/source/duke3d/src/game.cpp b/source/duke3d/src/game.cpp
+index 0885c615..53cf86ce 100644
+--- a/source/duke3d/src/game.cpp
++++ b/source/duke3d/src/game.cpp
+@@ -225,6 +225,20 @@ void G_HandleSpecialKeys(void)
+     }
+ }
+ 
++// Pinedra: the quit event (game.h, G_HandleAsync): leave as the menu's Quit does, the settings
++// saved, without the shareware's order screens; once (the shutdown may poll events again)
++void G_QuitEvent(void)
++{
++    static int32_t leaving;
++    quitevent = 0;
++    if (leaving)
++        return;
++    leaving = 1;
++    initprintf("Quit event: leaving\n");
++    g_quickExit = 1;
++    G_GameExit(" ");
++}
++
+ void G_GameQuit(void)
+ {
+     if (numplayers < 2)
+@@ -6134,16 +6148,29 @@ void G_MaybeAllocPlayer(int32_t pnum)
+ }
+ 
+ 
+-int G_FPSLimit(void)
+-{
+-    static uint64_t nextPageTicks = 0;
+-    static unsigned frameWaiting  = 0;
++// Pinedra: the frame drawn last is shown at the top of the main loop (G_PresentWaiting), before
++// the clock is sampled and the game's states are computed: the wait for the screen comes first,
++// so the time a frame is drawn for is the time right after a refresh, evenly spaced. The engine
++// showed it here, between the sample and the drawing: a frame was drawn for a time one wait old.
++static unsigned frameWaiting  = 0;
+ 
++static double pnd_presented;    // PND_DUKE_FRAMETIMES: when the last frame's nextpage returned
++
++void G_PresentWaiting(void)
++{
+     if (frameWaiting)
+     {
+         frameWaiting--;
+         nextpage();
++        pnd_presented = gethiticks();
+     }
++}
++
++int G_FPSLimit(void)
++{
++    static uint64_t nextPageTicks = 0;
++
++    G_PresentWaiting();
+ 
+     uint64_t const frameTicks = getu64ticks();
+ 
+@@ -6683,11 +6710,14 @@ MAIN_LOOP_RESTART:
+ 
+     do //main loop
+     {
+-        if (handleevents() && quitevent)
+-        {
+-            KB_KeyDown[sc_Escape] = 1;
+-            quitevent = 0;
+-        }
++        G_PresentWaiting();  // Pinedra: see G_FPSLimit; before the input is read, so that is fresh too
++
++        // Pinedra: SDL's quit event ends the game (G_QuitEvent) instead of opening the menu
++        // (Escape). Asked by quitevent alone: handleevents() returns the last polled event's
++        // result, and the gamepad's events after the quit in the same poll made it 0
++        handleevents();
++        if (quitevent)
++            G_QuitEvent();
+ 
+         sampletimer();
+         Net_GetPackets();
+@@ -6817,6 +6847,25 @@ MAIN_LOOP_RESTART:
+               ? calc_smoothratio(totalclock, ototalclock)
+               : 65536;
+ 
++            // Pinedra: PND_DUKE_FRAMETIMES=1 prints the time every frame is drawn for (in ticks of
++            // 1/120 s, with the fraction) to stderr: evenly spaced when the movement is smooth
++            {
++                static int frameTimes = -1;
++                if (frameTimes < 0)
++                {
++                    const char *e = getenv("PND_DUKE_FRAMETIMES");
++                    frameTimes = e && e[0] == '1';
++                }
++                if (frameTimes)
++                {
++                    // the frame's time, the real time in ms now, the ms since the frame before was
++                    // shown (input, the game's states), and the sprites on screen
++                    double const now = gethiticks();
++                    fprintf(stderr, "FT %.3f %.2f %.2f %d\n", (double)ototalclock + smoothRatio * (TICSPERFRAME / 65536.0),
++                            now, now - pnd_presented, (int)spritesortcnt);
++                }
++            }
++
+             G_DrawRooms(screenpeek, smoothRatio);
+             if (getrendermode() >= REND_POLYMOST)
+                 G_DrawBackground();
+diff --git a/source/duke3d/src/game.h b/source/duke3d/src/game.h
+index 8c504042..baa6f6b8 100644
+--- a/source/duke3d/src/game.h
++++ b/source/duke3d/src/game.h
+@@ -415,15 +415,23 @@ extern int G_StartRTS(int lumpNum, int localPlayer);
+ 
+ extern void G_MaybeAllocPlayer(int32_t pnum);
+ 
++// Pinedra: SDL's quit event comes from a signal only on the MiSTer (no window to close): the
++// request to end when the core goes away (the driver's, at Quit to Pinedra Collection or another
++// core loaded) or the daemon's. It ends the game wherever events are polled (the main loop, the
++// demo and menu loop before a game, films, level loads) as the menu's Quit does (game.cpp)
++void G_QuitEvent(void);
+ static inline void G_HandleAsync(void)
+ {
+     handleevents();
+     Net_GetPackets();
++    if (quitevent)
++        G_QuitEvent();
+ }
+ 
+ static inline int32_t calc_smoothratio(int32_t totalclk, int32_t ototalclk)
+ {
+-    return clamp((totalclk-ototalclk)*(65536/TICSPERFRAME), 0, 65536);
++    // Pinedra: with the tick's fraction (sdlayer.cpp, timerfrac)
++    return clamp((int32_t)(((totalclk-ototalclk) + timerfrac())*(65536/TICSPERFRAME)), 0, 65536);
+ }
+ 
+ // sector effector lotags
+diff --git a/source/duke3d/src/input.cpp b/source/duke3d/src/input.cpp
+index 04415039..1b7d7d74 100644
+--- a/source/duke3d/src/input.cpp
++++ b/source/duke3d/src/input.cpp
+@@ -30,6 +30,39 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ #include "input.h"
+ #include "menus.h"
+ 
++#define PND_JOY_START (1<<7)
++
++// Pinedra (0.2.2): the gamepad in the menus as a player expects it (before, the gamepad could hardly
++// control the menus). The menus took only the game functions: the
++// d-pad (bound to moving and turning) moved, L (Open) and R (Fire) chose, B (Crouch) went back; A is
++// Jump, which they never looked at, and the stick moves the player by its axes, which they never
++// read. Now A chooses and B goes back whatever they are bound to, and the left stick (axes 0 and 1,
++// -10000 to 10000 in joyaxis) moves as the d-pad does: one step each time it is pushed past half way.
++#define PND_JOY_A (1<<0)
++#define PND_JOY_B (1<<1)
++enum { PND_UP = 1, PND_DOWN = 2, PND_LEFT = 4, PND_RIGHT = 8 };
++static int32_t pnd_stick_used;          // the directions taken, until the stick lets them go
++
++static int32_t pnd_stick_now(void)
++{
++    if (!joyaxis || joynumaxes < 2)
++        return 0;
++    int32_t const x = joyaxis[0], y = joyaxis[1];
++    return (y < -5000 ? PND_UP : y > 5000 ? PND_DOWN : 0) | (x < -5000 ? PND_LEFT : x > 5000 ? PND_RIGHT : 0);
++}
++
++static int32_t pnd_stick(int32_t dir)
++{
++    int32_t const d = pnd_stick_now();
++    pnd_stick_used &= d;
++    return (d & dir) && !(pnd_stick_used & dir);
++}
++
++static void pnd_stick_clear(int32_t dir)
++{
++    pnd_stick_used |= dir & pnd_stick_now();
++}
++
+ int32_t I_CheckAllInput(void)
+ {
+     return (
+@@ -65,6 +98,7 @@ int32_t I_AdvanceTrigger(void)
+             MOUSEINACTIVECONDITIONAL(JOYSTICK_GetButtons()&WII_A)
+ #else
+             BUTTON(gamefunc_Open) ||
++            (JOYSTICK_GetButtons()&PND_JOY_A) ||
+ # if !defined EDUKE32_TOUCH_DEVICES
+             MOUSEINACTIVECONDITIONAL(BUTTON(gamefunc_Fire))
+ # else
+@@ -85,6 +119,7 @@ void I_AdvanceTriggerClear(void)
+ #else
+     CONTROL_ClearButton(gamefunc_Open);
+     CONTROL_ClearButton(gamefunc_Fire);
++    JOYSTICK_ClearButton(PND_JOY_A);
+ #endif
+ }
+ 
+@@ -93,7 +128,8 @@ int32_t I_ReturnTrigger(void)
+     return (
+             KB_KeyPressed(sc_Escape) ||
+             (MOUSE_GetButtons()&RIGHT_MOUSE) ||
+-            BUTTON(gamefunc_Crouch)
++            BUTTON(gamefunc_Crouch) ||
++            (JOYSTICK_GetButtons()&PND_JOY_B)
+ #if defined(GEKKO)
+             || (JOYSTICK_GetButtons()&(WII_B|WII_HOME))
+ #endif
+@@ -106,6 +142,7 @@ void I_ReturnTriggerClear(void)
+     KB_ClearKeyDown(sc_Escape);
+     MOUSE_ClearButton(RIGHT_MOUSE);
+     CONTROL_ClearButton(gamefunc_Crouch);
++    JOYSTICK_ClearButton(PND_JOY_B);
+ #if defined(GEKKO)
+     JOYSTICK_ClearButton(WII_B);
+     JOYSTICK_ClearButton(WII_HOME);
+@@ -117,6 +154,8 @@ int32_t I_EscapeTrigger(void)
+ {
+     return (
+             KB_KeyPressed(sc_Escape)
++            // Pinedra: the gamepad's Start (the MiSTer gamepad's button 7) opens and leaves the menu
++            || (JOYSTICK_GetButtons()&PND_JOY_START)
+ #if defined(GEKKO)
+             || (JOYSTICK_GetButtons()&WII_HOME)
+ #endif
+@@ -127,6 +166,7 @@ void I_EscapeTriggerClear(void)
+ {
+     KB_FlushKeyboardQueue();
+     KB_ClearKeyDown(sc_Escape);
++    JOYSTICK_ClearButton(PND_JOY_START);
+ #if defined(GEKKO)
+     JOYSTICK_ClearButton(WII_HOME);
+ #endif
+@@ -140,12 +180,14 @@ int32_t I_MenuUp(void)
+             KB_KeyPressed(sc_kpad_8) ||
+             (MOUSE_GetButtons()&WHEELUP_MOUSE) ||
+             BUTTON(gamefunc_Move_Forward) ||
+-            (JOYSTICK_GetHat(0)&HAT_UP)
++            (JOYSTICK_GetHat(0)&HAT_UP) ||
++            pnd_stick(PND_UP)
+             );
+ }
+ 
+ void I_MenuUpClear(void)
+ {
++    pnd_stick_clear(PND_UP);
+     KB_ClearKeyDown(sc_UpArrow);
+     KB_ClearKeyDown(sc_kpad_8);
+     MOUSE_ClearButton(WHEELUP_MOUSE);
+@@ -161,12 +203,14 @@ int32_t I_MenuDown(void)
+             KB_KeyPressed(sc_kpad_2) ||
+             (MOUSE_GetButtons()&WHEELDOWN_MOUSE) ||
+             BUTTON(gamefunc_Move_Backward) ||
+-            (JOYSTICK_GetHat(0)&HAT_DOWN)
++            (JOYSTICK_GetHat(0)&HAT_DOWN) ||
++            pnd_stick(PND_DOWN)
+             );
+ }
+ 
+ void I_MenuDownClear(void)
+ {
++    pnd_stick_clear(PND_DOWN);
+     KB_ClearKeyDown(sc_DownArrow);
+     KB_ClearKeyDown(sc_kpad_2);
+     KB_ClearKeyDown(sc_PgDn);
+@@ -184,12 +228,14 @@ int32_t I_MenuLeft(void)
+             (SHIFTS_IS_PRESSED && KB_KeyPressed(sc_Tab)) ||
+             BUTTON(gamefunc_Turn_Left) ||
+             BUTTON(gamefunc_Strafe_Left) ||
+-            (JOYSTICK_GetHat(0)&HAT_LEFT)
++            (JOYSTICK_GetHat(0)&HAT_LEFT) ||
++            pnd_stick(PND_LEFT)
+             );
+ }
+ 
+ void I_MenuLeftClear(void)
+ {
++    pnd_stick_clear(PND_LEFT);
+     KB_ClearKeyDown(sc_LeftArrow);
+     KB_ClearKeyDown(sc_kpad_4);
+     KB_ClearKeyDown(sc_Tab);
+@@ -208,12 +254,14 @@ int32_t I_MenuRight(void)
+             BUTTON(gamefunc_Turn_Right) ||
+             BUTTON(gamefunc_Strafe_Right) ||
+             (MOUSE_GetButtons()&MIDDLE_MOUSE) ||
+-            (JOYSTICK_GetHat(0)&HAT_RIGHT)
++            (JOYSTICK_GetHat(0)&HAT_RIGHT) ||
++            pnd_stick(PND_RIGHT)
+             );
+ }
+ 
+ void I_MenuRightClear(void)
+ {
++    pnd_stick_clear(PND_RIGHT);
+     KB_ClearKeyDown(sc_RightArrow);
+     KB_ClearKeyDown(sc_kpad_6);
+     KB_ClearKeyDown(sc_Tab);
+diff --git a/source/duke3d/src/sdlmusic.cpp b/source/duke3d/src/sdlmusic.cpp
+index 9cb35d98..31b789fe 100644
+--- a/source/duke3d/src/sdlmusic.cpp
++++ b/source/duke3d/src/sdlmusic.cpp
+@@ -214,6 +214,19 @@ fallback:
+         initprintf("Error setting music command, falling back to timidity.\n");
+     }
+ 
++    // Pinedra: SDL_mixer's Timidity reads the file TIMIDITY_CFG names; with one that opens, the
++    // system's files below need not be there (the MiSTer has none)
++    {
++        const char *cfg = getenv("TIMIDITY_CFG");
++        FILE *fp = cfg && cfg[0] ? Bfopen(cfg, "r") : NULL;
++        if (fp)
++        {
++            Bfclose(fp);
++            music_initialized = 1;
++            return MUSIC_Ok;
++        }
++    }
++
+     {
+         static const char *s[] = { "/etc/timidity.cfg", "/etc/timidity/timidity.cfg", "/etc/timidity/freepats.cfg" };
+         FILE *fp;
+@@ -456,6 +469,10 @@ int32_t MUSIC_PlaySong(char *song, int32_t loopflag)
+ #endif
+             );
+ 
++    // Pinedra: a song that does not load says why (the engine was silent about it)
++    if (music_musicchunk == NULL)
++        initprintf("Music: the song did not load (%d bytes): %s\n", (int)g_musicSize, Mix_GetError());
++
+     if (music_musicchunk != NULL)
+         if (Mix_PlayMusic(music_musicchunk, (loopflag == MUSIC_LoopSong)?-1:0) == -1)
+             initprintf("Mix_PlayMusic: %s\n", Mix_GetError());
+diff --git a/source/duke3d/src/sounds.cpp b/source/duke3d/src/sounds.cpp
+index 5a03560c..532d787c 100644
+--- a/source/duke3d/src/sounds.cpp
++++ b/source/duke3d/src/sounds.cpp
+@@ -221,10 +221,16 @@ static int32_t S_PlayMusic(const char *fn)
+ 
+     if (!Bmemcmp(MyMusicPtr, "MThd", 4))
+     {
++        // Pinedra: the song's size before it is played. MUSIC_PlaySong (sdlmusic.cpp) hands
++        // g_musicSize bytes to SDL_mixer, and the engine set it only afterwards: the first song
++        // had no bytes, every later one the size of the song before.
++        int32_t const lastMusicSize = g_musicSize;
++        g_musicSize = MyMusicSize;
+         int32_t retval = MUSIC_PlaySong(MyMusicPtr, MUSIC_LoopSong);
+ 
+         if (retval != MUSIC_Ok)
+         {
++            g_musicSize = lastMusicSize;
+             ALIGNED_FREE_AND_NULL(MyMusicPtr);
+             return 5;
+         }

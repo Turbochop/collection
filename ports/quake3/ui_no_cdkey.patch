@@ -1,0 +1,30 @@
+diff --git a/code/q3_ui/ui_menu.c b/code/q3_ui/ui_menu.c
+index 6afacbac..328cd51c 100644
+--- a/code/q3_ui/ui_menu.c
++++ b/code/q3_ui/ui_menu.c
+@@ -273,7 +273,9 @@ void UI_MainMenu( void ) {
+ 
+ 	trap_Cvar_Set( "sv_killserver", "1" );
+ 
+-	if( !uis.demoversion && !ui_cdkeychecked.integer ) {
++	// Pinedra: no CD key screen before the main menu (ioquake3 shows it on every start without a
++	// q3key file, and always with the demo's data); Setup's CD Key entry still takes one
++	if( 0 && !uis.demoversion && !ui_cdkeychecked.integer ) {
+ 		char	key[17];
+ 
+ 		trap_GetCDKey( key, sizeof(key) );
+diff --git a/code/client/cl_ui.c b/code/client/cl_ui.c
+--- a/code/client/cl_ui.c
++++ b/code/client/cl_ui.c
+@@ -1070,7 +1070,10 @@
+ 		return 0;
+ 
+ 	case UI_VERIFY_CDKEY:
+-		return CL_CDKeyValidate(VMA(1), VMA(2));
++		// Pinedra: every menu's CD key check passes, as the port's own menus skip theirs: a
++		// server's menu pack (a downloaded zzz-*-ui.pk3 takes over the menus) or a pure server's
++		// asked for one with no q3key file (the key only goes to id's authorization server, long gone)
++		return qtrue;
+ 		
+ 	default:
+ 		Com_Error( ERR_DROP, "Bad UI system trap: %ld", (long int) args[0] );

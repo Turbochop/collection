@@ -1,0 +1,18 @@
+diff --git a/code/client/cl_http_curl.c b/code/client/cl_http_curl.c
+index ae490c50..1266aabf 100644
+--- a/code/client/cl_http_curl.c
++++ b/code/client/cl_http_curl.c
+@@ -301,6 +301,13 @@ void CL_HTTP_BeginDownload( const char *remoteURL )
+ 	qcurl_easy_setopt_warn(downloadCURL, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
+ #endif
+ 	qcurl_easy_setopt_warn(downloadCURL, CURLOPT_BUFFERSIZE, CURL_MAX_READ_SIZE);
++	// the certificate authorities for https, which the MiSTer's libcurl has none of (CAfile none,
++	// an empty /etc/ssl/certs): CURL_CA_BUNDLE, as the curl tool takes it (run.sh: Downloader's)
++	{
++		const char *caBundle = getenv("CURL_CA_BUNDLE");
++		if(caBundle && caBundle[0])
++			qcurl_easy_setopt_warn(downloadCURL, CURLOPT_CAINFO, caBundle);
++	}
+ 	downloadCURLM = qcurl_multi_init();
+ 	if(!downloadCURLM) {
+ 		qcurl_easy_cleanup(downloadCURL);

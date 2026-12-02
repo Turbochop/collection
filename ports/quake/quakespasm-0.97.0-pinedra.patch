@@ -1,0 +1,57 @@
+diff --git a/Quake/cmd.c b/Quake/cmd.c
+index 0e028459..8a1669b5 100644
+--- a/Quake/cmd.c
++++ b/Quake/cmd.c
+@@ -247,6 +247,14 @@ void Cmd_StuffCmds_f (void)
+ 	cmds[j] = 0;
+ 
+ 	Cbuf_InsertText (cmds);
++	/* PINEDRA: PND_QUAKE_CMDS, commands from the start script (Pinedra Config's frame counter),
++	 * before the command line's: those count in the registered game only, these in the
++	 * shareware too, as autoexec.cfg does */
++	{
++		const char *e = getenv ("PND_QUAKE_CMDS");
++		if (e && *e)
++			Cbuf_InsertText (e);
++	}
+ }
+ 
+ /* id1/pak0.pak from 2021 re-release doesn't have a default.cfg
+@@ -281,6 +289,11 @@ void Cmd_Exec_f (void)
+ 	}
+ 	Con_Printf ("execing %s\n",Cmd_Argv(1));
+ 
++	/* PINEDRA: the port's defaults (pinedra.cfg: the gamepad as in Pinedra's Quake II) right
++	 * after default.cfg and before config.cfg, as Yamagi Quake II runs yq2.cfg: what the player
++	 * changes is saved in config.cfg and wins, the menu's "Reset defaults" comes back to them */
++	if (!strcmp (Cmd_Argv(1), "default.cfg"))
++		Cbuf_InsertText ("exec pinedra.cfg");
+ 	Cbuf_InsertText (f);
+ 	if (f != default_cfg) {
+ 		Hunk_FreeToLowMark (mark);
+diff --git a/Quake/gl_vidsdl.c b/Quake/gl_vidsdl.c
+index 2966735b..75ac4262 100644
+--- a/Quake/gl_vidsdl.c
++++ b/Quake/gl_vidsdl.c
+@@ -154,7 +154,7 @@ static cvar_t	vid_width = {"vid_width", "800", CVAR_ARCHIVE};		// QuakeSpasm, wa
+ static cvar_t	vid_height = {"vid_height", "600", CVAR_ARCHIVE};	// QuakeSpasm, was 480
+ static cvar_t	vid_bpp = {"vid_bpp", "16", CVAR_ARCHIVE};
+ static cvar_t	vid_refreshrate = {"vid_refreshrate", "60", CVAR_ARCHIVE};
+-static cvar_t	vid_vsync = {"vid_vsync", "0", CVAR_ARCHIVE};
++static cvar_t	vid_vsync = {"vid_vsync", "1", CVAR_ARCHIVE}; /* PINEDRA: the vertical sync on by default: the frames come evenly, at most 60 a second */
+ static cvar_t	vid_fsaa = {"vid_fsaa", "0", CVAR_ARCHIVE}; // QuakeSpasm
+ static cvar_t	vid_desktopfullscreen = {"vid_desktopfullscreen", "0", CVAR_ARCHIVE}; // QuakeSpasm
+ static cvar_t	vid_borderless = {"vid_borderless", "0", CVAR_ARCHIVE}; // QuakeSpasm
+diff --git a/Quake/gl_warp.c b/Quake/gl_warp.c
+index 3c6ea5e9..8fa4da7c 100644
+--- a/Quake/gl_warp.c
++++ b/Quake/gl_warp.c
+@@ -24,7 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+ 
+ extern cvar_t r_drawflat;
+ 
+-cvar_t r_oldwater = {"r_oldwater", "0", CVAR_ARCHIVE};
++cvar_t r_oldwater = {"r_oldwater", "1", CVAR_ARCHIVE}; /* PINEDRA: the original warp; the render-to-texture water copies the framebuffer back every frame */
+ cvar_t r_waterquality = {"r_waterquality", "8", CVAR_NONE};
+ cvar_t r_waterwarp = {"r_waterwarp", "1", CVAR_NONE};
+ 

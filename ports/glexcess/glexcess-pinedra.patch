@@ -1,0 +1,149 @@
+--- a/glexcess/glxsglut.cpp
++++ b/glexcess/glxsglut.cpp
+@@ -32,6 +32,9 @@
+ #include "scene10.h"
+ #include "scene11.h"
+ #include "scene12.h"
++#include <string.h>
++#include <SDL2/SDL.h>
++#include <SDL2/SDL_mixer.h>
+ 
+ static bool loop=true;
+ static bool timerset=false;
+@@ -39,6 +42,97 @@
+ static GLfloat step=1;
+ static GLuint scene=1;
+ 
++/* Pinedra: the steps follow the clock where the frame rate falls below 60 (one step a frame at 60
++ * fps, as the Linux release; a frame of 1/20 s takes three); GLXS_REALTIME=0 keeps one a frame.
++ * For measurements: GLXS_SCENE the first scene, GLXS_PERSCENE frames of each scene (then the next,
++ * as the space bar), GLXS_LAST the last scene, after which the program ends. */
++static bool realtime=true;
++static double owed=0;
++static int last_ms=-1;
++static int perscene=0, lastscene=0, sframes=0;
++void keyboard(unsigned char key, int x1, int y);
++
++/* Pinedra: the original soundtrack (glexcess.com's full tracks, Paolo Martella's own music) where
++ * GLXS_MUSIC names the folder with its MP3s. The original timed its scenes by its music; this release's
++ * sources lost that (each scene has steps of its own), so each section of scenes is fitted to its track,
++ * as glexcess.com lists them: the section's steps (GLXS_LOG, one step a frame) spread over the track's
++ * length, the clock since the track began giving the step, so a slow frame takes more steps and a scene
++ * that loads its textures catches up. A skip (the space bar, GLXS_SCENE) starts the track where that
++ * scene begins. Scene 4 had a chant that is not among the tracks: it runs without music, at its pace. */
++struct section { unsigned first, last; const char *file; float steps; };
++static const section SECTIONS[] = {
++	{ 1, 3, "intro.mp3", 30756 }, { 5, 6, "ingame.mp3", 39968 }, { 7, 8, "trpintsp.mp3", 17006 },
++	{ 9, 9, "fall.mp3", 5701 }, { 10, 10, "lasersho.mp3", 5402 }, { 11, 11, "endcred.mp3", 21713 },
++	{ 12, 12, "outro.mp3", 4126 } };
++static const float SCENE_STEPS[13] = { 0, 9334, 9401, 12021, 401, 19067, 20901, 6350, 10656, 5701, 5402,
++	21713, 4126 };
++static const char *music_dir;
++static int music_ok = -1;		/* the sound device: -1 not tried, 0 none, 1 open */
++static Mix_Music *mus;
++static int msec = -1;			/* the section that plays, -1 none: the steps by the clock as before */
++static double mstart, mrate;		/* when its track began (ms), its steps a second */
++
++/* where scene SC begins in its section, in steps */
++static float scene_offset(unsigned sc)
++{
++	float o = 0;
++	for (unsigned k = SECTIONS[msec].first; k < sc && k < 13; k++) o += SCENE_STEPS[k];
++	return o;
++}
++
++/* scene SC begins: its section's track (from where SC begins in it when JUMPED or a new section),
++ * nothing for a scene without one */
++static void music_scene(unsigned sc, bool jumped)
++{
++	if (!music_dir) return;
++	int s = -1;
++	for (int i = 0; i < (int)(sizeof SECTIONS / sizeof SECTIONS[0]); i++)
++		if (sc >= SECTIONS[i].first && sc <= SECTIONS[i].last) s = i;
++	if (s == msec && !jumped) return;
++	if (music_ok < 0) {
++		music_ok = SDL_InitSubSystem(SDL_INIT_AUDIO) == 0 && Mix_OpenAudio(48000, MIX_DEFAULT_FORMAT, 2, 2048) == 0;
++		if (!music_ok) fprintf(stderr, "glexcess: no sound (%s)\n", SDL_GetError());
++	}
++	if (mus) { Mix_HaltMusic(); Mix_FreeMusic(mus); mus = NULL; }
++	msec = -1;
++	if (s < 0 || !music_ok) return;
++	char p[1024];
++	snprintf(p, sizeof p, "%s/%s", music_dir, SECTIONS[s].file);
++	mus = Mix_LoadMUS(p);
++	double len = mus ? Mix_MusicDuration(mus) : -1;
++	if (!mus || len <= 0) {
++		fprintf(stderr, "glexcess: no track %s (%s)\n", p, Mix_GetError());
++		if (mus) { Mix_FreeMusic(mus); mus = NULL; }
++		return;
++	}
++	msec = s;
++	mrate = SECTIONS[s].steps / len;
++	if (getenv("GLXS_LOG")) fprintf(stderr, "track %s: %.1f s, %.0f steps a second\n", SECTIONS[s].file, len, mrate);
++	double pos = scene_offset(sc) / mrate;
++	Mix_PlayMusic(mus, 0);
++	if (pos > 0) Mix_SetMusicPosition(pos);
++	mstart = glutGet(GLUT_ELAPSED_TIME) - pos * 1000;
++}
++
++/* the steps this frame while a track plays: where the scene should be by the clock, less where it is */
++static GLfloat music_steps()
++{
++	double want = (glutGet(GLUT_ELAPSED_TIME) - mstart) * mrate / 1000 - scene_offset(scene);
++	return want > timing ? (GLfloat)(want - timing) : 0;
++}
++
++static GLfloat steps_now()
++{
++	int now = glutGet(GLUT_ELAPSED_TIME);
++	if (!realtime || last_ms < 0) { last_ms = now; return 1; }
++	owed += (now - last_ms) * 0.06;
++	last_ms = now;
++	if (owed > 30) owed = 30;		/* after a stall (a scene loading): at most half a second */
++	double s = owed > 1 ? owed : 1;
++	owed -= s;
++	return (GLfloat)s;
++}
++
+ void drawscene()
+ {
+ 	switch (scene)
+@@ -92,8 +186,17 @@
+ }
+ void scenemanagement()
+ {
+-	timing+=step;
++	static bool started;
++	if (!started) { started = true; music_scene(scene, true); }
++	timing += msec >= 0 ? music_steps() : step*steps_now();
++	GLuint before = scene;
++	GLfloat t_before = timing;
+ 	drawscene();
++	if (scene != before && getenv("GLXS_LOG")) fprintf(stderr, "scene %u ended at step %.0f (%.1f s)\n", before, t_before,
++		glutGet(GLUT_ELAPSED_TIME) / 1000.0);
++	if (scene != before) { sframes = 0; music_scene(scene, false); }
++	else if (perscene && ++sframes >= perscene) { keyboard(' ', 0, 0); sframes = 0; }
++	if (lastscene && (int)scene > lastscene) exit(0);
+ 	//if (!timerset) {glutTimerFunc(1,update,0);timerset=true;}
+ }
+ void display(void)
+@@ -143,6 +246,7 @@
+ 				case 12: k_Clean(); break;
+ 			}
+ 			scene++;timing=0;
++			music_scene(scene, true);
+ 			break;
+ 
+ 		case 'a':
+@@ -173,6 +277,11 @@
+ 	int wparams[5]={0,640,480,24,60};
+ 	for (i=0; ((i<argc-1)&&(i<5)); i++) wparams[i]=toint(argv[i+1]);
+ 	glutInit(&argc, argv);
++	if (getenv("GLXS_REALTIME") && !atoi(getenv("GLXS_REALTIME"))) realtime = false;
++	if (getenv("GLXS_SCENE")) scene = atoi(getenv("GLXS_SCENE"));
++	if (getenv("GLXS_PERSCENE")) perscene = atoi(getenv("GLXS_PERSCENE"));
++	if (getenv("GLXS_LAST")) lastscene = atoi(getenv("GLXS_LAST"));
++	if (getenv("GLXS_MUSIC") && getenv("GLXS_MUSIC")[0]) music_dir = getenv("GLXS_MUSIC");
+ 	glutInitDisplayMode (GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
+ 
+ 	if (wparams[0])

@@ -1,0 +1,14 @@
+{
+  "name": "Pinedra Yellow Linework",
+  "primary_variant": "yellow-wireframe",
+  "rejection_note": "Do not use yellow lines over white filled faces, including as a fallback.",
+  "encoding": "sRGB #RRGGBB",
+  "colors": {
+    "yellow": "#FEF100",
+    "white": "#FFFFFF",
+    "black": "#000000"
+  },
+  "symbol_fill": "none",
+  "line_width_master_units": 6,
+  "master_size": 256
+}

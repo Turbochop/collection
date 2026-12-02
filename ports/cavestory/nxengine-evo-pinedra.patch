@@ -1,0 +1,149 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1586687..f000a94 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -57,7 +57,7 @@ ENDIF()
+ find_package(SDL2_mixer REQUIRED)
+ find_package(SDL2_image REQUIRED)
+ find_package(PNG REQUIRED)
+-find_package(JPEG REQUIRED)
++# find_package(JPEG REQUIRED)  (Pinedra: unused, SDL2_image reads the pictures)
+ 
+ include_directories(${SDL2_INCLUDE_DIR})
+ include_directories(${SDL2_MIXER_INCLUDE_DIR})
+@@ -132,7 +132,7 @@ IF(PLATFORM STREQUAL "pc")
+             ENDIF()
+         ENDIF()
+     ENDIF()
+-    target_link_libraries(nx ${SDL2_LIBRARY} ${SDL2_MIXER_LIBRARY} ${SDL2_IMAGE_LIBRARY} ${PNG_LIBRARY} ${JPEG_LIBRARY})
++    target_link_libraries(nx ${SDL2_LIBRARY} ${SDL2_MIXER_LIBRARY} ${SDL2_IMAGE_LIBRARY} ${PNG_LIBRARY})
+ 
+ ELSEIF(PLATFORM STREQUAL "vita")
+     add_definitions("-std=gnu++11")
+diff --git a/src/ResourceManager.cpp b/src/ResourceManager.cpp
+index 29355ae..b2c0e4b 100644
+--- a/src/ResourceManager.cpp
++++ b/src/ResourceManager.cpp
+@@ -17,6 +17,7 @@
+ #endif
+ 
+ #include "ResourceManager.h"
++#include <cstdlib>
+ #include "common/glob.h"
+ #include "common/misc.h"
+ #include "settings.h"
+@@ -75,6 +76,16 @@ std::string ResourceManager::getUserPrefPath()
+ #if defined(__SWITCH__)
+   return std::string("/switch/nxengine/");
+ #else
++  // Pinedra: the game's data folder, where its files and the saved games lie (NXE_HOME, the start script's),
++  // searched before the engine's own data beside the program
++  const char *home = getenv("NXE_HOME");
++  if (home && *home)
++  {
++    std::string strpath(home);
++    if (strpath.back() != '/')
++      strpath += '/';
++    return strpath;
++  }
+   char *path = SDL_GetPrefPath(NULL, "nxengine");
+   if (NULL != path)
+   {
+diff --git a/src/graphics/Renderer.cpp b/src/graphics/Renderer.cpp
+index d6b9486..f9a1d77 100644
+--- a/src/graphics/Renderer.cpp
++++ b/src/graphics/Renderer.cpp
+@@ -35,6 +35,19 @@ Renderer *Renderer::getInstance()
+ bool Renderer::init(int resolution)
+ {
+   _current_res = resolution;
++  // Pinedra: the size its start script asks for (NXE_W x NXE_H, Pinedra Collection's setting), where the
++  // table has it; the saved setting otherwise (the start script asks for the table's sizes alone)
++  const char *pw = getenv("NXE_W"), *ph = getenv("NXE_H");
++  if (pw && ph)
++  {
++    const NXE::Graphics::gres_t *res = getResolutions(true);
++    for (int i = 1; res[i].name; i++)
++      if (res[i].width == (uint32_t)atoi(pw) && res[i].height == (uint32_t)atoi(ph))
++      {
++        _current_res = i;
++        break;
++      }
++  }
+   if (!initVideo())
+     return false;
+ 
+@@ -237,6 +250,11 @@ const Graphics::gres_t *Renderer::getResolutions(bool full_list)
+          {(char *)"1920x1080", 1920, 1080, 480, 270, 4, true, true},
+          {(char *)"2560x1440", 2560, 1440, 512, 288, 5, true, true},
+          {(char *)"3840x2160", 3840, 2160, 480, 270, 8, true, true},
++         // Pinedra: sizes of the MiSTer's screens, last so that saved indices stay: 1920x1080's view at half its
++         // size (whole pixels on a 1080p and on a 720p screen, a quarter of 1080p's pixels to draw), and the 4:3
++         // view three times over (960x720 fills a 720p screen's height with whole pixels)
++         {(char *)"960x540", 960, 540, 480, 270, 2, true, true},
++         {(char *)"960x720", 960, 720, 320, 240, 3, false, true},
+ #endif
+          {NULL, 0, 0, 0, 0, 0, false, false}};
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+index 017a434..db70141 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -322,6 +322,22 @@ int main(int argc, char *argv[])
+   // load settings, or at least get the defaults,
+   // so we know the initial screen resolution.
+   settings_load();
++  // Pinedra: Pinedra Collection's Show FPS (NXE_FPS, the start script's) over the saved setting
++  if (getenv("NXE_FPS"))
++    settings->show_fps = atoi(getenv("NXE_FPS")) != 0;
++  // Pinedra: Pinedra Collection's size (NXE_W x NXE_H, as Renderer::init takes it) also as this run's
++  // setting, where the table has it: the options menu shows the size that runs, and a change there
++  // starts from it (a game's menu should show what runs)
++  if (getenv("NXE_W") && getenv("NXE_H"))
++  {
++    const NXE::Graphics::gres_t *res = Renderer::getInstance()->getResolutions(true);
++    for (int i = 1; res[i].name; i++)
++      if (res[i].width == (uint32_t)atoi(getenv("NXE_W")) && res[i].height == (uint32_t)atoi(getenv("NXE_H")))
++      {
++        settings->resolution = i;
++        break;
++      }
++  }
+ 
+   if (!Renderer::getInstance()->init(settings->resolution))
+   {
+diff --git a/src/sound/SoundManager.cpp b/src/sound/SoundManager.cpp
+index d29b56e..0be770e 100644
+--- a/src/sound/SoundManager.cpp
++++ b/src/sound/SoundManager.cpp
+@@ -39,8 +39,12 @@ bool SoundManager::init()
+     return false;
+   }
+ 
+-#if SDL_MIXER_PATCHLEVEL >= 2
+-  if (Mix_OpenAudioDevice(SAMPLE_RATE, AUDIO_S16, 2, 4096, NULL, 0) == -1)
++  // Pinedra: SDL_mixer 2.0.2 and later by its version, not by its patch level alone (2.8.0's is 0,
++  // which took Mix_OpenAudio below: it lets the device's rate in, which Organya's and Pixtone's
++  // samples did not follow). No change allowed, so SDL converts from SAMPLE_RATE for any other
++  // device; 2048 frames as Mix_OpenAudio's were (43 ms), not 4096
++#if SDL_MIXER_VERSION_ATLEAST(2, 0, 2)
++  if (Mix_OpenAudioDevice(SAMPLE_RATE, AUDIO_S16, 2, 2048, NULL, 0) == -1)
+   {
+     LOG_ERROR("Unable to open audio device.");
+     return false;
+diff --git a/src/sound/SoundManager.h b/src/sound/SoundManager.h
+index 1845dc2..6e64728 100644
+--- a/src/sound/SoundManager.h
++++ b/src/sound/SoundManager.h
+@@ -8,7 +8,10 @@
+ #include <string>
+ #include <vector>
+ 
+-#define SAMPLE_RATE 44100
++// Pinedra: 48000, not 44100: the MiSTer's audio (the core, /dev/MrAudio) plays 48 kHz. Organya's
++// music and Pixtone's effects are made at this rate and handed to the mixer as they are
++// (Mix_HookMusic, Mix_QuickLoad_RAW), so at 44100 they played 8.8 % fast and 1.5 semitones high
++#define SAMPLE_RATE 48000
+ 
+ namespace NXE
+ {

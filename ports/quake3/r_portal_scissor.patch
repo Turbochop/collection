@@ -1,0 +1,139 @@
+diff --git a/code/renderergl1/tr_backend.c b/code/renderergl1/tr_backend.c
+index ed06d147..967f25ae 100644
+--- a/code/renderergl1/tr_backend.c
++++ b/code/renderergl1/tr_backend.c
+@@ -403,8 +403,8 @@ static void SetViewportAndScissor( void ) {
+ 	// set the window clipping
+ 	qglViewport( backEnd.viewParms.viewportX, backEnd.viewParms.viewportY, 
+ 		backEnd.viewParms.viewportWidth, backEnd.viewParms.viewportHeight );
+-	qglScissor( backEnd.viewParms.viewportX, backEnd.viewParms.viewportY, 
+-		backEnd.viewParms.viewportWidth, backEnd.viewParms.viewportHeight );
++	qglScissor( backEnd.viewParms.scissorX, backEnd.viewParms.scissorY,
++		backEnd.viewParms.scissorWidth, backEnd.viewParms.scissorHeight );
+ }
+ 
+ /*
+diff --git a/code/renderergl1/tr_local.h b/code/renderergl1/tr_local.h
+index 678f7b4e..d47ec3fa 100644
+--- a/code/renderergl1/tr_local.h
++++ b/code/renderergl1/tr_local.h
+@@ -461,6 +461,7 @@ typedef struct {
+ 	int			frameCount;			// copied from tr.frameCount
+ 	cplane_t	portalPlane;		// clip anything behind this if mirroring
+ 	int			viewportX, viewportY, viewportWidth, viewportHeight;
++	int			scissorX, scissorY, scissorWidth, scissorHeight;	// Pinedra: within the viewport; a portal's view only where its surface is
+ 	float		fovX, fovY;
+ 	float		projectionMatrix[16];
+ 	cplane_t	frustum[4];
+diff --git a/code/renderergl1/tr_main.c b/code/renderergl1/tr_main.c
+index 9fd2302e..b988a97c 100644
+--- a/code/renderergl1/tr_main.c
++++ b/code/renderergl1/tr_main.c
+@@ -846,7 +846,7 @@ static qboolean IsMirror( const drawSurf_t *drawSurf, int entityNum )
+ **
+ ** Determines if a surface is completely offscreen.
+ */
+-static qboolean SurfIsOffscreen( const drawSurf_t *drawSurf, vec4_t clipDest[128] ) {
++static qboolean SurfIsOffscreen( const drawSurf_t *drawSurf, vec4_t clipDest[128], int bounds[4] ) {
+ 	float shortest = 100000000;
+ 	int entityNum;
+ 	int numTriangles;
+@@ -856,6 +856,10 @@ static qboolean SurfIsOffscreen( const drawSurf_t *drawSurf, vec4_t clipDest[128
+ 	vec4_t clip, eye;
+ 	int i;
+ 	unsigned int pointAnd = (unsigned int)~0;
++	// Pinedra: the surface's window bounds (GL's, y up), for its view's scissor; the whole
++	// scissor when a vertex is behind the eye
++	float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
++	qboolean unbounded = qfalse;
+ 
+ 	R_RotateForViewer();
+ 
+@@ -884,6 +888,30 @@ static qboolean SurfIsOffscreen( const drawSurf_t *drawSurf, vec4_t clipDest[128
+ 			}
+ 		}
+ 		pointAnd &= pointFlags;
++
++		if ( clip[3] <= 0.001f ) {
++			unbounded = qtrue;
++		} else {
++			float wx = tr.viewParms.viewportX + ( 0.5f + 0.5f * clip[0] / clip[3] ) * tr.viewParms.viewportWidth;
++			float wy = tr.viewParms.viewportY + ( 0.5f + 0.5f * clip[1] / clip[3] ) * tr.viewParms.viewportHeight;
++			if ( wx < bx0 ) bx0 = wx;
++			if ( wx > bx1 ) bx1 = wx;
++			if ( wy < by0 ) by0 = wy;
++			if ( wy > by1 ) by1 = wy;
++		}
++	}
++
++	if ( unbounded || !tess.numVertexes ) {
++		bounds[0] = tr.viewParms.scissorX;
++		bounds[1] = tr.viewParms.scissorY;
++		bounds[2] = tr.viewParms.scissorX + tr.viewParms.scissorWidth;
++		bounds[3] = tr.viewParms.scissorY + tr.viewParms.scissorHeight;
++	} else {
++		// two pixels more on each side: rounding, and the samples of an edge pixel
++		bounds[0] = (int)floor( bx0 ) - 2;
++		bounds[1] = (int)floor( by0 ) - 2;
++		bounds[2] = (int)ceil( bx1 ) + 2;
++		bounds[3] = (int)ceil( by1 ) + 2;
+ 	}
+ 
+ 	// trivially reject
+@@ -946,6 +974,7 @@ Returns qtrue if another view has been rendered
+ */
+ qboolean R_MirrorViewBySurface (drawSurf_t *drawSurf, int entityNum) {
+ 	vec4_t			clipDest[128];
++	int				bounds[4];
+ 	viewParms_t		newParms;
+ 	viewParms_t		oldParms;
+ 	orientation_t	surface, camera;
+@@ -961,7 +990,7 @@ qboolean R_MirrorViewBySurface (drawSurf_t *drawSurf, int entityNum) {
+ 	}
+ 
+ 	// trivially reject portal/mirror
+-	if ( SurfIsOffscreen( drawSurf, clipDest ) ) {
++	if ( SurfIsOffscreen( drawSurf, clipDest, bounds ) ) {
+ 		return qfalse;
+ 	}
+ 
+@@ -984,7 +1013,23 @@ qboolean R_MirrorViewBySurface (drawSurf_t *drawSurf, int entityNum) {
+ 	R_MirrorVector (oldParms.or.axis[1], &surface, &camera, newParms.or.axis[1]);
+ 	R_MirrorVector (oldParms.or.axis[2], &surface, &camera, newParms.or.axis[2]);
+ 
+-	// OPTIMIZE: restrict the viewport on the mirrored view
++	// Pinedra: the mirrored view only where the portal's surface is (its window bounds within the
++	// view's scissor), the viewport and so the projection unchanged: the remote scene is no longer
++	// drawn over the whole screen before the view covers it
++	{
++		int x0 = bounds[0] > oldParms.scissorX ? bounds[0] : oldParms.scissorX;
++		int y0 = bounds[1] > oldParms.scissorY ? bounds[1] : oldParms.scissorY;
++		int x1 = oldParms.scissorX + oldParms.scissorWidth, y1 = oldParms.scissorY + oldParms.scissorHeight;
++		if ( bounds[2] < x1 ) x1 = bounds[2];
++		if ( bounds[3] < y1 ) y1 = bounds[3];
++		if ( x1 <= x0 || y1 <= y0 ) {
++			return qfalse;
++		}
++		newParms.scissorX = x0;
++		newParms.scissorY = y0;
++		newParms.scissorWidth = x1 - x0;
++		newParms.scissorHeight = y1 - y0;
++	}
+ 
+ 	// render the mirror view
+ 	R_RenderView (&newParms);
+diff --git a/code/renderergl1/tr_scene.c b/code/renderergl1/tr_scene.c
+index 639f4e2d..56458736 100644
+--- a/code/renderergl1/tr_scene.c
++++ b/code/renderergl1/tr_scene.c
+@@ -385,6 +385,10 @@ void RE_RenderScene( const refdef_t *fd ) {
+ 	parms.viewportY = glConfig.vidHeight - ( tr.refdef.y + tr.refdef.height );
+ 	parms.viewportWidth = tr.refdef.width;
+ 	parms.viewportHeight = tr.refdef.height;
++	parms.scissorX = parms.viewportX;
++	parms.scissorY = parms.viewportY;
++	parms.scissorWidth = parms.viewportWidth;
++	parms.scissorHeight = parms.viewportHeight;
+ 	parms.isPortal = qfalse;
+ 
+ 	parms.fovX = tr.refdef.fov_x;

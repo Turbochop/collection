@@ -1,0 +1,188 @@
+# The launcher's scripts
+
+MiSTer's main program loads cores but starts no programs. These scripts start Pinedra Collection and
+its games when their core loads, hand each game the player's settings, set Pinedra GPU up after
+update_all, install the games' engines on demand, and collect bug reports and screenshots.
+
+| File | On the MiSTer | Role |
+|---|---|---|
+| `pinedrad.sh` | `/media/fat/pinedra/pinedrad.sh` | The daemon: starts a program when its core loads |
+| `settings.sh` | `/media/fat/pinedra/settings.sh` | Sourced by every game's `run.sh`: the player's settings and the game's data folder |
+| `pinedra_setup.sh` | `/media/fat/Scripts/pinedra_setup.sh` | The one-time setup after update_all |
+| `pinedra_engine.py` | `/media/fat/pinedra/pinedra_engine.py` | A game's engine installed with its game; the MIDI instruments; update_all's filter |
+| `bugreport.sh` | `/media/fat/pinedra/bugreport.sh` | One text file with what a bug report needs |
+| `pinedra_shot.py` | `/media/fat/pinedra/pinedra_shot.py` | MiSTer's screenshot replaced by the core's own picture |
+| `cores.txt` | `/media/fat/pinedra/cores.txt` | Which core name starts which script |
+| `shared.txt` | (packing) | Folders below `/media/fat/pinedra` that several games share |
+
+## pinedrad.sh: the daemon
+
+The boot starts it from MiSTer's `linux/user-startup.sh`. It watches `/tmp/CORENAME` with inotify (no
+polling); at every core load it looks the core's name up in `cores.txt` and starts `DIR/SCRIPT.sh`.
+
+- **How a game ends decides what comes next.** Status 0 (the player quit) goes back to Pinedra
+  Collection when Collection launched it, else to MiSTer's menu. Status 75 means the core went away
+  (another core loaded from the OSD): the daemon leaves that load alone. Any other status shows
+  Collection's error screen (`config/run.sh --error`: how it ended, the log's last lines, a bug report)
+  before going back the same way.
+- **Launch from Pinedra Collection.** Collection's Play writes `/tmp/pinedra_next` (`DIR SCRIPT`, or
+  `mgl PATH` for a shortcut to load as it is) and leaves; the daemon loads that game's shortcut, which
+  loads Collection's core (`pinedra/config/Pinedra Collection.rbf`) under the game's core name.
+- **One program on the core at a time.** At a core load a program still running gets 5 s to leave,
+  then it is stopped.
+- **The core's settings at every load.** The daemon writes the analog picture's position and flicker
+  filter (`crt_hpos`, `crt_vpos`, `crt_mix` in `settings/all.cfg`), hides the OSD's analog video lines
+  and holds Collection's values in the core (`analog`, `crt_lines`, `crt_50hz`, `vsync_analog`,
+  `hdmi_fill`), applies a game's own Analog video row (`analog_scan`, `crt_240p` in its settings file)
+  and arms the OSD's Quit to Pinedra Collection.
+- **At its start** it runs Pinedra Collection's `--sync-menu` (update_all's files alone put nothing into
+  MiSTer's menu) and marks the package's scripts and engines executable (files from update_all can
+  arrive without the bit).
+- **Screenshots.** Pinedra's framework keeps no scaler buffer for MiSTer's main program to read, so a
+  screenshot saved under one of Pinedra's cores is replaced by the core's own picture (`pinedra_shot.py`).
+- **Programs of other projects.** A file `/media/fat/pinedra/cores.d/*.txt` with lines `NAME|PROGRAM`
+  (an absolute path, or one below `/media/fat`) starts `PROGRAM` when Collection's core is loaded under
+  `NAME`, with the same handling, except that the analog video lines and their saved values stay the
+  program's own. A name in `cores.txt` wins.
+- **Updates.** When update_all replaces the daemon, the new one takes over at the next core load with
+  no program running.
+- **The boot line.** `--startup add|repair` puts the daemon's line first in `user-startup.sh`, right
+  below the `#!` line, and makes the file plain (Windows line endings and a byte order mark taken out);
+  the file before the first change is kept as `user-startup.sh.before-pinedra`.
+
+```
+pinedrad.sh                         start it detached (one instance; log /tmp/pinedrad.log)
+pinedrad.sh --stop                  end it
+pinedrad.sh --startup add|repair    the daemon's line in linux/user-startup.sh
+```
+
+The programs' output goes to `/tmp/pinedra_launch.log`. `PND_CORES` names another shortcut folder and
+`PND_STARTUP` another startup file, for tests. A downstream build that adds engines of its own can name
+them in an optional `/media/fat/pinedra/overlay/executables` (names separated by blanks or lines), which
+the daemon marks executable as well; this repository has no overlay.
+
+## settings.sh
+
+```sh
+. /media/fat/pinedra/settings.sh GAME [CONFIG PATTERN]
+```
+
+Sourced by a game's `run.sh` with the game's id (`PND_GAME` overrides it in the scripts). It reads
+`/media/fat/pinedra/settings/GAME.cfg` and `settings/all.cfg` (`key=value` lines, Windows line endings
+and a missing last line end accepted) and sets the driver's variables and some shell variables for
+`run.sh`. A variable the caller has set already stays as it is. The keys of a game's file:
+
+| Key | Gives |
+|---|---|
+| `res=WxH` | `pnd_w`, `pnd_h`: the window's size (640 x 480 without the line) |
+| `vsync=game\|0\|1` | `PND_VSYNC`; without the line on for Doom's and Hexen's games, Tomb Raider, Duke Nukem 3D and Super Geometry Dust, the game's own choice for the others |
+| `fps=0\|1` | `pnd_fps`, the game's FPS counter; without the line on for Quake's and Quake II's games, Tomb Raider, Duke Nukem 3D and Doom's games |
+| `dl=0\|1` | `pnd_dl`, Quake III's automatic downloads (on without the line) |
+| `tex16=0\|1\|2` | `PND_TEX16`: 32-bit textures, Smart 16 bit, 16 bit for all |
+| `mipmaps=0\|1\|2` | `PND_MIPMAPS`: off, Fast, Smooth (Tomb Raider: Fast without the line) |
+| `hz=N` | `PND_HZ`, a fixed HDMI frame rate, 25 to 100 in fives |
+| `addon=NAME` | `pnd_addon`, an entry of `addons/` in the data folder (a name with a slash is ignored) |
+| `crt_240p=1` | `PND_240P`: the game's 640 x 480 drawn as 640 x 240 for a 15 kHz CRT |
+| `msaa=0` | `PND_MSAA=0`, no multisampling (no row in Collection; written by hand) |
+| `vrr=1` | `PND_VRR`, frames shown when finished, for FreeSync TVs (no row; for trials) |
+| `cpu_mhz=800\|1000\|1200` | `PND_CPU_FORCE`, this game's own clock (written by hand; `all.cfg`'s is the player's choice, which the driver reads itself) |
+| `audio_ms=N` | `PND_AUDIO_MS`, the sound SDL2 keeps queued in ms (no row) |
+
+From `all.cfg`: `splash=0` gives `PND_SPLASH=0` (no start animation), `tv_game=0` gives `PND_TV_GAME=0`
+(the TV is not asked for its game mode), and `crt_area=N` (80 to 99) gives `PND_SAFE` and reduces a
+640 x 480 window to N percent each way, which the driver shows unscaled in the middle. The CRT position,
+flicker filter and analog video keys are the daemon's to apply. The id `bench` (benchmarks) gets no
+FPS counter, add-on, visible area or 240p, and runs at the clock `PND_CPU_MHZ` names or as it is.
+
+Beyond the settings:
+
+- **The data folder** (`pnd_data`): `games/pinedra/DIR` on the first USB drive that has it
+  (`/media/usb0` to `usb7`), then on the network share (`/media/fat/cifs`); else `paths.cfg`'s
+  `data.DIR=`; else the default games folder (`games=`, `/media/fat/games/pinedra` without one) and
+  DIR. DIR is the caller's folder name (`PND_DIR` names another). `pnd_data_ok=1` when the folder is
+  there and writable; a folder on a drive that is not mounted is not created, and `run.sh` then starts
+  nothing.
+- **The size the game keeps** (`pnd_keep`): when CONFIG (a path in the data folder) has a line matching
+  PATTERN and the caller set no `pnd_w`, `run.sh` passes no size and the game keeps its own.
+  `pnd_keep_by CONFIG PATTERN` runs the same check later, for a script that knows its configuration
+  file only after choosing a game directory.
+- **MIDI instruments**: `TIMIDITY_CFG` names `eawpats.cfg` (once downloaded) or the package's FreePats
+  `timidity.cfg` in `/media/fat/pinedra/timidity/`, unless set already.
+
+## pinedra_setup.sh
+
+Run once from MiSTer's Scripts menu after update_all has brought Pinedra GPU's files (with Pinedra's
+database, `downloader_pinedra_gpu.ini`, on the card). It does what a database cannot: puts the daemon's
+line into `linux/user-startup.sh` (repairing a file the shell cannot run), starts the daemon (or
+restarts it), and makes MiSTer's menu folder "_Pinedra GPU" with Collection's shortcut and one for each
+game whose files are there (`--sync-menu`). Running it again changes nothing that is in place. The
+offline installer does the same itself.
+
+`pinedra_setup.sh --off` takes the daemon's line out, stops the daemon and removes Pinedra's shortcuts
+and the empty folder from the menu, before Pinedra GPU is removed from update_all.
+
+## pinedra_engine.py
+
+```
+pinedra_engine.py install DIR      a game folder's files (engine, libraries, scripts) into /media/fat/pinedra/DIR,
+                                   with the shared folders it needs (shared.txt)
+pinedra_engine.py instruments      the MIDI instruments (EAWPats), when a game with MIDI music is there
+pinedra_engine.py filter DIR ...   update_all's filter for Pinedra's database: "pinedra" and the game folders named
+```
+
+A game's engine is installed when its game is (the full game's data or a demo). `install` takes the
+files from the package an offline install kept (`pinedra/package.tar.gz`), else from update_all's
+database; each file is checked (the manifest's SHA-256, the database's MD5 and size), and a file the
+player keeps is left alone. `instruments` downloads EAWPats 12 (all 128 General MIDI instruments and
+the drum kits) from Gentoo's mirrors and checks its SHA-256; Pinedra does not host it. Pinedra
+Collection runs it, in sight, the first time a game with MIDI music or a MIDI tune plays.
+
+Progress goes to standard output, one line each: `files DONE TOTAL BYTES_DONE BYTES_TOTAL`, then `ok`,
+or `error MESSAGE` with exit status 1. `PND_FAT` names another top folder, `PND_DB_URL` another
+database, `PND_EAW_URL` another address for EAWPats (tests).
+
+## bugreport.sh
+
+Writes one text file to `/media/fat/pinedra/bugreports/` and prints its path below `/media/fat`: the
+versions (Pinedra's package, the loaded core, the driver, MiSTer's main program, Linux), which main
+program runs and what the ini files say about Pinedra's cores, the sound device, the games' settings,
+`MiSTer.ini` without its comments, the free space, the processes, and the last lines of the logs and the
+kernel's. Pinedra Collection runs it from its System page and from the error screen after a game stopped.
+
+## pinedra_shot.py
+
+```
+pinedra_shot.py FILE.png      take the picture now; once MiSTer's main program has finished writing FILE.png,
+                              replace it with that picture
+pinedra_shot.py - OUT.png     take the picture now and write it to OUT.png (a check)
+```
+
+The picture is the core's framebuffer on the screen, read through `/dev/mem`, as the game drew it: its
+own size, and a 640 x 240 frame with every line twice. Exit status 0 when the file was written, 1 when
+no Pinedra core is there or it has shown nothing yet (main's file stays), 3 when another run has the
+file in hand. The daemon runs it for every new file in `/media/fat/screenshots/` while one of Pinedra's
+cores is loaded.
+
+## cores.txt
+
+One line per core name, `#` starts a comment:
+
+```
+NAME|DIR|SCRIPT
+p_Quake II|q2|run
+p_Q2 Reckoning|q2|reckoning
+MVC2 Pinedra|mvc2|main
+```
+
+- `NAME`: the core's name as MiSTer writes it to `/tmp/CORENAME`, the `<setname>` of the game's
+  shortcut. Pinedra's games are `p_` and the game's name; `Pinedra Collection` is Collection itself.
+- `DIR`: the folder below `/media/fat/pinedra`.
+- `SCRIPT`: the script in it, without `.sh`. `main` means the game's own MiSTer main program starts it
+  (gibletto's ports): the daemon starts nothing for that name.
+
+## shared.txt
+
+`FOLDER GAME ...`: folders below `/media/fat/pinedra` that some games share, and those games (folders as
+in `cores.txt`). The release's update_all database tags such a folder's files with its games, and
+`pinedra_engine.py` brings it with each of them. Today one line: the MIDI instruments,
+`timidity doom duke3d hexen`.

@@ -1,0 +1,7 @@
+# build.sh's work directory, wherever it is put inside the checkout
+/work/
+*-mister/
+pinedra-runtime-dev-*.tar.gz
+# private additions of a downstream build (never in this repository)
+ports/config/overlay/
+ports/launcher/overlay/

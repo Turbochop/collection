@@ -7,7 +7,7 @@ draws; its shaders need more.
 ## Upstream
 
 - OpenLara, <https://github.com/XProger/OpenLara>, commit `3b268ca4bf986c380f44a26ffd9218bf6d376249`
-- Licence: BSD 2-Clause. `openlara-pinedra.patch` is under the same licence.
+- Licence: BSD 2-Clause. Both OpenLara patches use the upstream licence.
 
 ## Building
 
@@ -16,7 +16,8 @@ draws; its shaders need more.
 bash ports/openlara/build.sh work    # this port alone, once work/runtime/ is there
 ```
 
-`build.sh WORKDIR` clones OpenLara into `WORKDIR`, applies the patch and compiles the SDL2 platform
+`build.sh WORKDIR` clones OpenLara into `WORKDIR`, applies `openlara-pinedra.patch` and then
+`openlara-fixed-function.patch`, and compiles the SDL2 platform
 (`src/platform/sdl2/main.cpp` with stb_vorbis, minimp3 and tinf) in one step in the `pinedra-arm`
 container (the runtime dev bundle's `toolchain/Dockerfile`). Out: `WORKDIR/openlara-mister/` with
 `OpenLara`, `run.sh` and `VERSION`, for `/media/fat/pinedra/openlara/`.
@@ -29,18 +30,30 @@ container (the runtime dev bundle's `toolchain/Dockerfile`). Out: `WORKDIR/openl
 The fixed-function path is what OpenLara's software and PSP renderers share; the patch holds what it
 lacked or did wrong on a GL 1.x driver. Its comments say what and why.
 
-- **No render targets**: the ambient light's, the water's and the shadows' caches render into
-  textures, which a GL 1.x driver cannot (no framebuffer objects); the fixed-function path now goes
-  without them, as the software and PSP renderers do. No volume textures either.
+- **Render targets**: the shader-driven ambient, water and shadow caches stay disabled in the
+  fixed-function path. The follow-up patch checks for working 2D framebuffer targets and uses them
+  for reflections and the inventory and statistics backdrops.
 - **Textures**: the texture pages filtered (the path made them nearest), mipmap filters only with
   `glGenerateMipmap`, and one white page more for the faces that take a palette colour and no texture.
 - **Lighting**: the lights moved into eye space as the meshes are; an untextured face's palette colour
   times the light; the inventory and the GUI drawn without GL lighting, as the shaders' GUI pass is.
 - **The MP3 decoder** decodes into a buffer of its own: it wrote up to 4608 bytes past the caller's
   buffer and corrupted the heap.
-- **Gamepads** are kept by SDL's instance ID (a wireless pad going idle crashed the game), and Start
-  opens and closes the inventory as Select does (the engine had Start add a second player).
+- **Gamepads** are kept by SDL's instance ID. Player one's Start toggles the inventory, and
+  player two's Start joins or leaves split-screen. SDL trigger axes reach the engine's LT/RT inputs.
 - **`-s WxH`** for the window's size, and **an FPS counter** at the top right (`PND_SHOW_FPS=1`).
+
+## Fixed-function follow-up
+
+The follow-up patch fixes texture-page sampling and inventory transforms, connects fixed-function
+fog and underwater tint, and restores muzzle lighting on room geometry and world sprites. It
+also restores baked shading on TR1 PC props and pickups and raises the gain on selected quiet
+movement and creature sounds. Save crystals and the Midas sequence use six small 2D room views.
+The reflection draw submits ordinary 2D texture coordinates to use Pinedra's fast vertex path.
+
+Direct player-two input is opt-in. Set `PND_OPENLARA_P2_NAME` to the device name to try the tested
+8BitDo M30 in Microsoft HID mode. Player one uses the normal SDL bridge. Use a fresh build directory
+when switching between different versions of the follow-up patch.
 
 ## On the MiSTer
 
@@ -93,6 +106,5 @@ load, one such save per level.
 
 ## Known limitations
 
-- L2 and R2 do not reach the game: the runtime gives them as triggers, which the engine's SDL code does
-  not read.
-- With mipmaps on, faint lines can show on far walls where two pictures of a texture page meet.
+- Fine lines can show at texture boundaries with mipmaps off. Mipmaps and MSAA made the seams more
+  visible in the tested Caves view.

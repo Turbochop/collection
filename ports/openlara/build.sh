@@ -22,8 +22,17 @@ W=$(cd "$1" && pwd)
 [ -f "$W/runtime/lib/libGL.so.1" ] || { echo "no runtime in $W: the top-level build.sh puts it there (./build.sh WORKDIR TITLE)"; exit 1; }
 
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"
-(cd "$W/OpenLara" && git checkout -q -- . && git checkout -q 3b268ca4bf986c380f44a26ffd9218bf6d376249 &&
-    git apply "$HERE/openlara-pinedra.patch")
+(
+    cd "$W/OpenLara"
+    # Remove the add-on's headers before restoring the pinned source on a repeat build.
+    if git apply --reverse --check "$HERE/openlara-fixed-function.patch" 2>/dev/null; then
+        git apply --reverse --whitespace=nowarn "$HERE/openlara-fixed-function.patch"
+    fi
+    git checkout -q -- .
+    git checkout -q 3b268ca4bf986c380f44a26ffd9218bf6d376249
+    git apply "$HERE/openlara-pinedra.patch"
+    git apply "$HERE/openlara-fixed-function.patch"
+)
 
 docker run --rm -u "$(id -u):$(id -g)" -v "$W:/w" -w /w/OpenLara/src/platform/sdl2 pinedra-arm bash -e -c '
 arm-linux-gnueabihf-g++ -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2 -std=c++11 -fno-exceptions -fno-rtti \

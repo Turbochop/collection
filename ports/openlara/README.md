@@ -7,7 +7,7 @@ draws; its shaders need more.
 ## Upstream
 
 - OpenLara, <https://github.com/XProger/OpenLara>, commit `3b268ca4bf986c380f44a26ffd9218bf6d376249`
-- Licence: BSD 2-Clause. Both OpenLara patches use the upstream licence.
+- Licence: BSD 2-Clause. The OpenLara patches use the upstream licence.
 
 ## Building
 
@@ -16,14 +16,17 @@ draws; its shaders need more.
 bash ports/openlara/build.sh work    # this port alone, once work/runtime/ is there
 ```
 
-`build.sh WORKDIR` clones OpenLara into `WORKDIR`, applies `openlara-pinedra.patch` and then
-`openlara-fixed-function.patch`, and compiles the SDL2 platform
+`build.sh WORKDIR` clones OpenLara into `WORKDIR`, applies the port's source patch series in order,
+and compiles the SDL2 platform
 (`src/platform/sdl2/main.cpp` with stb_vorbis, minimp3 and tinf) in one step in the `pinedra-arm`
 container (the runtime dev bundle's `toolchain/Dockerfile`). Out: `WORKDIR/openlara-mister/` with
 `OpenLara`, `run.sh` and `VERSION`, for `/media/fat/pinedra/openlara/`.
 
 - `-D__SDL2__ -D_SDL2_OPENGL -DFFP`, `-O2 -std=c++11 -fno-exceptions -fno-rtti`, unused sections dropped.
 - SDL2 and `libGL.so.1` from the runtime; sound and the gamepad through SDL.
+
+The series starts with `openlara-pinedra.patch` and includes the fixed-function and follow-up
+changes described below.
 
 ## What the patch changes
 
@@ -51,9 +54,13 @@ also restores baked shading on TR1 PC props and pickups and raises the gain on s
 movement and creature sounds. Save crystals and the Midas sequence use six small 2D room views.
 The reflection draw submits ordinary 2D texture coordinates to use Pinedra's fast vertex path.
 
+The optional `OPENLARA_CRYSTAL_REFLECTION=cube4` mode uses a lower-detail save crystal reflection.
+The original reflection mode is the default.
+
 Direct player-two input is opt-in. Set `PND_OPENLARA_P2_NAME` to the device name to try the tested
-8BitDo M30 in Microsoft HID mode. Player one uses the normal SDL bridge. Use a fresh build directory
-when switching between different versions of the follow-up patch.
+8BitDo M30 in Microsoft HID mode. On Linux, input-device notifications trigger discovery for this
+opt-in path. Player one uses the normal SDL bridge. Use a fresh build directory when switching
+between different versions of the follow-up patch.
 
 ## On the MiSTer
 
@@ -79,11 +86,12 @@ PlayStation's track numbers) is renamed to `002.mp3` to `010.mp3` once, unless a
 
 - **Resolution**: any size, 640 x 480 without a setting; OpenLara draws 16:9 as such.
 - **Show FPS**: on by default (`PND_SHOW_FPS`).
-- **Mipmaps**: Fast by default for this game (the driver's `PND_MIPMAPS=1`). The game draws from
-  256 x 256 texture pages, and in wide rooms far surfaces sampled from full-size pages miss the core's
-  texture cache at nearly every pixel; with mipmaps the frame rate holds, the distance looks softer.
+- **Mipmaps**: Off uses the original OpenLara texture path. Fast, the Collection default, uses
+  bilinear filtering within the nearest mip level. Smooth uses trilinear filtering across adjacent
+  mip levels. OpenLara uploads these mip chains for opaque room texture pages. The launcher disables
+  the driver-wide mipmap override.
 - Vertical sync, multisampling, the frame rate and the processor clock reach the driver through
-  `settings.sh`.
+  `settings.sh`. Use the title's `msaa=0` setting to turn multisampling off.
 
 ## The gamepad
 
@@ -106,5 +114,8 @@ load, one such save per level.
 
 ## Known limitations
 
-- Fine lines can show at texture boundaries with mipmaps off. Mipmaps and MSAA made the seams more
-  visible in the tested Caves view.
+- The Caves ridge and Lara head texture guards require matching TR1 PC asset metadata. They cover
+  the affected opaque ridge materials and matching faces on the standard gameplay Lara head mesh.
+  Fine lines can still show on other materials, including with mipmaps off.
+- The Caves ridge fixture checked bilinear and trilinear filtering with no MSAA and with 2× MSAA
+  at five camera angles. Those checks cover the guarded ridge materials.

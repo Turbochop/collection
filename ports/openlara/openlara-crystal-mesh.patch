@@ -1,0 +1,17 @@
+diff --git a/src/objects.h b/src/objects.h
+index e492be3..3df1bf7 100644
+--- a/src/objects.h
++++ b/src/objects.h
+@@ -940,7 +940,11 @@ struct Crystal : Controller {
+         vec3 tint = Core::active.material.xyz();
+         if (Core::pass == Core::passCompose && (mesh->viewUnderwater || caustics))
+             tint *= WATER_TINT;
+-        EnvironmentReflection::Material material(roomReflection.faces, tint, 8);
++        static const int subdivisions = []() {
++            const char *mode = getenv("OPENLARA_CRYSTAL_REFLECTION");
++            return mode && strcmp(mode, "cube4") == 0 ? 4 : 8;
++        }();
++        EnvironmentReflection::Material material(roomReflection.faces, tint, subdivisions);
+         EnvironmentReflection::Material *const previous = mesh->environmentReflection;
+         mesh->environmentReflection = &material;
+         Controller::render(frustum, mesh, type, caustics);

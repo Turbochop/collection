@@ -28,6 +28,7 @@ PATCHES=(
     openlara-room-mipmaps.patch
     openlara-caves-ridge.patch
     openlara-lara-hair.patch
+    openlara-crystal-mesh.patch
 )
 
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"

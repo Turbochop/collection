@@ -21,19 +21,28 @@ mkdir -p "$1"
 W=$(cd "$1" && pwd)
 [ -f "$W/runtime/lib/libGL.so.1" ] || { echo "no runtime in $W: the top-level build.sh puts it there (./build.sh WORKDIR TITLE)"; exit 1; }
 
+PATCHES=(
+    openlara-pinedra.patch
+    openlara-fixed-function.patch
+    openlara-controller-hotplug.patch
+)
+
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"
 (
     cd "$W/OpenLara"
-    # Remove the add-on's headers before restoring the pinned source on a repeat build.
-    if git apply --reverse --check "$HERE/openlara-fixed-function.patch" 2>/dev/null; then
-        git apply --reverse --whitespace=nowarn "$HERE/openlara-fixed-function.patch"
-    fi
+    # Unwind in reverse order so patches can remove any files they added.
+    for ((i = ${#PATCHES[@]} - 1; i >= 0; --i)); do
+        patch="$HERE/${PATCHES[i]}"
+        if git apply --reverse --check "$patch" 2>/dev/null; then
+            git apply --reverse --whitespace=nowarn "$patch"
+        fi
+    done
     git checkout -q -- .
     git checkout -q 3b268ca4bf986c380f44a26ffd9218bf6d376249
-    git apply "$HERE/openlara-pinedra.patch"
-    git apply "$HERE/openlara-fixed-function.patch"
+    for patch in "${PATCHES[@]}"; do
+        git apply "$HERE/$patch"
+    done
 )
-
 docker run --rm -u "$(id -u):$(id -g)" -v "$W:/w" -w /w/OpenLara/src/platform/sdl2 pinedra-arm bash -e -c '
 arm-linux-gnueabihf-g++ -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -O2 -std=c++11 -fno-exceptions -fno-rtti \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -DNDEBUG -D__SDL2__ -D_SDL2_OPENGL -DFFP \

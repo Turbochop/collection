@@ -1,0 +1,199 @@
+diff --git a/src/platform/sdl2/evdev_second_pad.h b/src/platform/sdl2/evdev_second_pad.h
+index d1ebe40..1bd8ab8 100644
+--- a/src/platform/sdl2/evdev_second_pad.h
++++ b/src/platform/sdl2/evdev_second_pad.h
+@@ -4,8 +4,10 @@
+ #if defined(__linux__) && SDL_VERSION_ATLEAST(2, 24, 0)
+ 
+ #include <dirent.h>
++#include <errno.h>
+ #include <fcntl.h>
+ #include <linux/input.h>
++#include <sys/inotify.h>
+ #include <sys/ioctl.h>
+ 
+ #define OPENLARA_EVDEV_SECOND_PAD 1
+@@ -29,9 +31,11 @@ class EvdevSecondPad {
+     int fd;
+     int slot;
+     SDL_JoystickID instance;
+-    Uint32 lastSearch;
++    int watchFd;
++    Uint32 lastWatchAttempt;
+     Uint32 lastPoll;
+-    bool searched;
++    bool watchAttempted;
++    bool searchPending;
+     bool haveBaseline;
+     uint32 published;
+     uint32 suppressed;
+@@ -100,6 +104,74 @@ class EvdevSecondPad {
+         return state;
+     }
+ 
++    static bool isEventNode(const char *node) {
++        return strncmp(node, "event", 5) == 0;
++    }
++
++    bool matchesSysfsName(const char *node) const {
++        // Reading sysfs does not open the input device or activate its driver.
++        char path[128];
++        const int size = snprintf(path, sizeof(path), "/sys/class/input/%s/device/name", node);
++        if (size < 0 || size >= int(sizeof(path)))
++            return false;
++        const int file = open(path, O_RDONLY | O_CLOEXEC);
++        if (file < 0)
++            return false;
++        char registeredName[128];
++        ssize_t count = read(file, registeredName, sizeof(registeredName));
++        close(file);
++        if (count <= 0 || count >= ssize_t(sizeof(registeredName)))
++            return false;
++        if (registeredName[count - 1] == '\n')
++            --count;
++        registeredName[count] = 0;
++        return strcmp(name, registeredName) == 0;
++    }
++
++    void closeWatch() {
++        if (watchFd >= 0)
++            close(watchFd);
++        watchFd = -1;
++    }
++
++    void watchDeviceChanges(Uint32 now) {
++        if (watchFd < 0) {
++            // Bounded, sysfs-filtered fallback if /dev/input or inotify is unavailable.
++            if (watchAttempted && now - lastWatchAttempt < 2000)
++                return;
++            watchAttempted = true;
++            lastWatchAttempt = now;
++            watchFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++            const uint32 mask = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO |
++                                IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF;
++            if (watchFd >= 0 && inotify_add_watch(watchFd, "/dev/input", mask) < 0)
++                closeWatch();
++            // Watch before enumerating, so arrivals during the scan stay queued.
++            searchPending = true;
++        }
++
++        if (watchFd < 0)
++            return;
++        alignas(inotify_event) char events[1024];
++        const ssize_t size = read(watchFd, events, sizeof(events));
++        if (size < 0 && errno != EAGAIN && errno != EINTR) {
++            closeWatch();
++            searchPending = true;
++            return;
++        }
++        for (ssize_t offset = 0; offset < size; ) {
++            const inotify_event &event = *reinterpret_cast<const inotify_event *>(events + offset);
++            if (event.mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED | IN_UNMOUNT)) {
++                closeWatch();
++                searchPending = true;
++                return;
++            }
++            if ((event.mask & IN_Q_OVERFLOW) || (event.len && isEventNode(event.name)))
++                searchPending = true;
++            offset += sizeof(inotify_event) + event.len;
++        }
++    }
++
+     int findDevice() {
+         const char *devices = "/dev/input";
+         DIR *dir = opendir(devices);
+@@ -109,7 +181,7 @@ class EvdevSecondPad {
+         int found = -1;
+         bool ambiguous = false;
+         while (const dirent *ent = readdir(dir)) {
+-            if (strncmp(ent->d_name, "event", 5) != 0)
++            if (!isEventNode(ent->d_name) || !matchesSysfsName(ent->d_name))
+                 continue;
+             char path[64];
+             const int size = snprintf(path, sizeof(path), "%s/%s", devices, ent->d_name);
+@@ -218,12 +290,7 @@ class EvdevSecondPad {
+         return true;
+     }
+ 
+-public:
+-    EvdevSecondPad() : name(getenv("PND_OPENLARA_P2_NAME")), fd(-1), slot(-1), instance(-1),
+-                       lastSearch(0), lastPoll(0), searched(false), haveBaseline(false),
+-                       published(0), suppressed(0), lastAmbiguous(false) {}
+-
+-    void shutdown() {
++    void detachDevice() {
+         if (fd < 0)
+             return;
+         close(fd);
+@@ -233,9 +300,21 @@ public:
+         slot = -1;
+         published = suppressed = 0;
+         haveBaseline = false;
++        searchPending = true;
+         LOG("OPENLARA_P2_RELEASED\n");
+     }
+ 
++public:
++    EvdevSecondPad() : name(getenv("PND_OPENLARA_P2_NAME")), fd(-1), slot(-1), instance(-1),
++                       watchFd(-1), lastWatchAttempt(0), lastPoll(0), watchAttempted(false),
++                       searchPending(true), haveBaseline(false), published(0), suppressed(0),
++                       lastAmbiguous(false) {}
++
++    void shutdown() {
++        detachDevice();
++        closeWatch();
++    }
++
+     void update() {
+         if (!name || !*name || Core::settings.version == SETTINGS_READING)
+             return;
+@@ -243,20 +322,26 @@ public:
+         const int wanted = Core::settings.controls[1].joyIndex;
+         const bool separate = wanted < MAX_JOYS && wanted != Core::settings.controls[0].joyIndex;
+         if (fd >= 0 && (!separate || slot != wanted || joyGetIndex(instance) != slot || !osJoyReady(slot)))
+-            shutdown();
++            detachDevice();
+ 
+         const Uint32 now = SDL_GetTicks();
+         if (fd < 0) {
+-            if (!separate || sdl_ids[wanted] >= 0 || (searched && now - lastSearch < 1000))
++            if (!separate || sdl_ids[wanted] >= 0) {
++                searchPending = true;
++                return;
++            }
++            watchDeviceChanges(now);
++            if (!searchPending)
+                 return;
+-            lastSearch = now;
+-            searched = true;
++            searchPending = false;
+             fd = findDevice();
+             if (fd < 0)
+                 return;
+             if (!attach(wanted)) {
+                 LOG("OPENLARA_P2_ATTACH_FAILED name=%s slot=%d SDL=%s\n", name, wanted, SDL_GetError());
+-                shutdown();
++                detachDevice();
++                // A new device or slot change can make a later attempt succeed.
++                searchPending = false;
+                 return;
+             }
+             LOG("OPENLARA_P2_ATTACHED name=%s slot=%d instance=%d\n", name, slot, int(instance));
+@@ -268,7 +353,7 @@ public:
+         KeyBits keys = {};
+         input_absinfo axes[AXIS_COUNT] = {};
+         if (!sample(fd, keys, axes)) {
+-            shutdown();
++            detachDevice();
+             return;
+         }
+ 
+@@ -282,7 +367,7 @@ public:
+         suppressed &= raw;
+         const uint32 ready = raw & ~suppressed;
+         if (ready != published && !publish(ready))
+-            shutdown();
++            detachDevice();
+     }
+ };
+ 

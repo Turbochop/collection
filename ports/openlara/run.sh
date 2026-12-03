@@ -35,4 +35,13 @@ export PND_SHOW_FPS="${pnd_fps:-1}"
 # presses of the two sticks unused, so the runtime's SDL presses 5 while the left stick is pressed
 # and 9 for the right one (PND_PAD_KEYS; the pad stays the engine's controller for everything else).
 export PND_PAD_KEYS="${PND_PAD_KEYS-l3=5,r3=9}"
+# Use OpenLara's mip chains for opaque room textures.
+case "${PND_MIPMAPS:-0}" in
+    1) OPENLARA_WORLD_MIPMAPS=bilinear ;;
+    2) OPENLARA_WORLD_MIPMAPS=trilinear ;;
+    *) OPENLARA_WORLD_MIPMAPS=original ;;
+esac
+export OPENLARA_WORLD_MIPMAPS PND_MIPMAPS=0
+# The engine checks that the Caves and Lara assets match before using padded textures.
+export OPENLARA_RIDGE_GUARD=1 OPENLARA_LARA_HAIR_GUARD=1
 exec ./OpenLara -d "$D" -s "${pnd_w:-640}x${pnd_h:-480}" "$@"

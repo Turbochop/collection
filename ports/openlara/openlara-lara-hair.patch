@@ -1,0 +1,243 @@
+diff --git a/src/texture.h b/src/texture.h
+index d12c066..173aa49 100644
+--- a/src/texture.h
++++ b/src/texture.h
+@@ -138,6 +138,14 @@ struct Texture : GAPI::Texture {
+                 Texture **opaqueRoomTiles = NULL;
+                 int opaqueRoomTileCount = 0;
+                 Texture *ridgePages[2] = {};
++
++                enum { LaraHairJoint = 14, LaraHairMaterialCount = 6 };
++                struct LaraHairMaterial {
++                    int id;
++                    TR::TextureInfo texture;
++                    bool hasFourthCorner;
++                };
++                LaraHairMaterial *laraHairMaterials = NULL;
+             #endif
+ 
+             struct Tile {
+@@ -178,6 +186,140 @@ struct Texture : GAPI::Texture {
+                 bindTile(tile, clut);
+         }
+ 
++        TR::TextureInfo *getLaraHairTexture(const TR::Face &face) const {
++            if (!laraHairMaterials || face.colored || face.effects.additive)
++                return NULL;
++            for (int i = 0; i < LaraHairMaterialCount; ++i) {
++                LaraHairMaterial &material = laraHairMaterials[i];
++                if (material.id == face.flags.texture && (face.triangle || material.hasFourthCorner))
++                    return &material.texture;
++            }
++            return NULL;
++        }
++
++        static bool isLaraHairCrop(const TR::Level &level, const TR::TextureInfo &material) {
++            if (material.tile >= level.tilesCount || material.attribute != 0 || material.animated)
++                return false;
++            const short4 uv = material.getMinMax();
++            if (uv.x < 0 || uv.y < 0 || uv.z >= 256 || uv.w >= 256 ||
++                uv.z - uv.x + 1 != 32 || uv.w - uv.y + 1 != 40)
++                return false;
++
++            // Match the source indices of the stock TR1 PC hair patch. Page and
++            // position differ by level, while these texels are shared by the head.
++            const uint8 *indices = level.tiles8[material.tile].index;
++            uint32 hash = 2166136261u;
++            for (int y = uv.y; y <= uv.w; ++y)
++                for (int x = uv.x; x <= uv.z; ++x)
++                    hash = (hash ^ indices[y * 256 + x]) * 16777619u;
++            return hash == 0x5b2efec9u;
++        }
++
++        void initLaraHairGuard(const Tile *source, int page, const TR::Level &level) {
++            const char *enabled = getenv("OPENLARA_LARA_HAIR_GUARD");
++            if (!enabled || strcmp(enabled, "1") != 0 || level.version != TR::VER_TR1_PC ||
++                !level.tiles8 || page >= COUNT(tiles))
++                return;
++
++            const TR::Model *model = NULL;
++            for (int i = 0; i < level.modelsCount; ++i) {
++                if (level.models[i].type == TR::Entity::LARA) {
++                    model = &level.models[i];
++                    break;
++                }
++            }
++            if (!model || model->mCount != 15 || model->mStart + LaraHairJoint >= level.meshOffsetsCount)
++                return;
++            const int headIndex = level.meshOffsets[model->mStart + LaraHairJoint];
++            if (headIndex < 0 || headIndex >= level.meshesCount)
++                return;
++            const TR::Mesh &head = level.meshes[headIndex];
++            if (head.vCount != 46 || head.fCount != 85)
++                return;
++
++            LaraHairMaterial materials[LaraHairMaterialCount];
++            int distinct = 0, faceCount = 0;
++            int tile = -1;
++            short4 crop;
++            for (int i = 0; i < head.fCount; ++i) {
++                const TR::Face &face = head.faces[i];
++                if (face.colored || face.effects.additive || face.flags.texture >= level.objectTexturesCount)
++                    continue;
++                const TR::TextureInfo &texture = level.objectTextures[face.flags.texture];
++                const short4 rect = texture.getMinMax();
++                if (tile < 0) {
++                    if (!isLaraHairCrop(level, texture))
++                        continue;
++                    tile = texture.tile;
++                    crop = rect;
++                }
++                if (texture.tile != tile || texture.attribute != 0 || texture.animated ||
++                    rect.x != crop.x || rect.y != crop.y || rect.z != crop.z || rect.w != crop.w)
++                    continue;
++
++                for (int j = 0; j < (face.triangle ? 3 : 4); ++j) {
++                    const short2 &uv = texture.texCoord[j];
++                    if (uv.x < crop.x || uv.x > crop.z || uv.y < crop.y || uv.y > crop.w)
++                        return;
++                }
++                ++faceCount;
++                int entry = 0;
++                while (entry < distinct && materials[entry].id != face.flags.texture)
++                    ++entry;
++                if (entry == distinct) {
++                    if (distinct == LaraHairMaterialCount)
++                        return;
++                    ++distinct;
++                    materials[entry].id = face.flags.texture;
++                    materials[entry].texture = texture;
++                    const short2 &fourth = texture.texCoord[3];
++                    materials[entry].hasFourthCorner = fourth.x >= crop.x && fourth.x <= crop.z &&
++                                                       fourth.y >= crop.y && fourth.y <= crop.w;
++                }
++            }
++            if (distinct != LaraHairMaterialCount || faceCount != 44 || source[tile].replacement ||
++                source[tile].width != 256 || source[tile].height != 256 || !source[tile].data)
++                return;
++
++            const int side = 64, insetX = 16, insetY = 12;
++            std::vector<uint32> pixels(side * side);
++            for (int y = 0; y < side; ++y) {
++                const int sy = clamp(crop.y + y - insetY, int(crop.y), int(crop.w));
++                for (int x = 0; x < side; ++x) {
++                    const int sx = clamp(crop.x + x - insetX, int(crop.x), int(crop.z));
++                    pixels[y * side + x] = source[tile].data[sy * 256 + sx];
++                }
++            }
++            for (LaraHairMaterial &material : materials) {
++                material.texture.tile = page;
++                for (int j = 0; j < (material.hasFourthCorner ? 4 : 3); ++j) {
++                    const short2 &uv = material.texture.texCoord[j];
++                    const int x = insetX + uv.x - crop.x, y = insetY + uv.y - crop.y;
++                    // Both original and guarded descriptors address texel centers.
++                    material.texture.texCoordAtlas[j] = short2((2 * x + 1) * 256, (2 * y + 1) * 256);
++                }
++            }
++
++            GLint originalBinding = 0;
++            glGetIntegerv(GL_TEXTURE_BINDING_2D, &originalBinding);
++            GAPI::Texture *originalTexture = Core::active.textures[sDiffuse];
++            Texture *guardPage = new Texture(side, side, 1, FMT_RGBA, 0, pixels.data());
++            GLint width = 0, height = 0;
++            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
++            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
++            glBindTexture(GL_TEXTURE_2D, originalBinding);
++            Core::active.textures[sDiffuse] = originalTexture;
++            if (width != side || height != side) {
++                delete guardPage;
++                return;
++            }
++            tiles[page] = guardPage;
++            laraHairMaterials = new LaraHairMaterial[LaraHairMaterialCount];
++            memcpy(laraHairMaterials, materials, sizeof(materials));
++            fprintf(stderr, "OPENLARA_LARA_HAIR_GUARD level=%d source_page=%d guarded_page=%d crop=%d,%d,%d,%d base_head_faces=%d rgba_bytes=%zu\n",
++                    int(level.id), tile, page, crop.x, crop.y, crop.z, crop.w, faceCount, pixels.size() * sizeof(uint32));
++        }
++
+         static void copyAtlasRect(uint32 *pixels, const uint32 *data, const TR::TextureInfo &tex) {
+             const short4 uv = tex.getMinMax();
+             const int left = clamp(int(uv.x), 0, 256), right = clamp(int(uv.z) + 1, 0, 256);
+@@ -453,6 +595,7 @@ struct Texture : GAPI::Texture {
+                 delete page;
+             }
+             delete[] opaqueRoomTiles;
++            delete[] laraHairMaterials;
+             for (Texture *page : ridgePages) {
+                 if (page && Core::active.textures[sDiffuse] == page)
+                     page->unbind(sDiffuse);
+diff --git a/src/level.h b/src/level.h
+index 09eac28..9a1c9cf 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -2007,6 +2007,9 @@ struct Level : IGame {
+             atlasObjects =
+             atlasSprites =
+             atlasGlyphs  = new Texture(tiles, pages);
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            atlasRooms->initLaraHairGuard(tiles, pages, level);
++        #endif
+             atlasRooms->setFilterQuality(Core::settings.detail.filter);
+         #ifdef OPENLARA_FFP_WORLD_MIPS
+             atlasRooms->initOpaqueRoomMipmaps(tiles, level);
+diff --git a/src/mesh.h b/src/mesh.h
+index b7919b9..8397f1d 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -465,7 +465,14 @@ struct MeshBuilder {
+                         #ifndef MERGE_MODELS
+                             geom.getNextRange(vStartModel, iCount, 0xFFFF, 0xFFFF);
+                         #endif
+-                        buildMesh(geom, blendMask, mesh, level, indices, vertices, iCount, vCount, vStartModel, j, 0, 0, 0, 0, COLOR_WHITE, false, forceOpaque);
++                        bool guardLaraHair = false;
++                    #ifdef OPENLARA_FFP_WORLD_MIPS
++                        // The Uzi head is also swapped in during ordinary pistol fire.
++                        guardLaraHair = j == Texture::LaraHairJoint &&
++                                        (model.type == TR::Entity::LARA || model.type == TR::Entity::LARA_UZIS);
++                    #endif
++                        buildMesh(geom, blendMask, mesh, level, indices, vertices, iCount, vCount, vStartModel, j,
++                                  0, 0, 0, 0, COLOR_WHITE, false, forceOpaque, guardLaraHair);
+                     }
+ 
+                     #ifndef MERGE_MODELS
+@@ -1210,7 +1217,23 @@ struct MeshBuilder {
+         }
+     }
+ 
+-    bool buildMesh(Geometry &geom, int blendMask, const TR::Mesh &mesh, TR::Level *level, Index *indices, Vertex *vertices, int &iCount, int &vCount, int vStart, int16 joint, int x, int y, int z, int dir, const Color32 &light, bool useRoomTex, bool forceOpaque) {
++    bool buildMesh(Geometry &geom, int blendMask, const TR::Mesh &mesh, TR::Level *level, Index *indices, Vertex *vertices, int &iCount, int &vCount, int vStart, int16 joint, int x, int y, int z, int dir, const Color32 &light, bool useRoomTex, bool forceOpaque, bool guardLaraHair = false) {
++    #ifdef OPENLARA_FFP_WORLD_MIPS
++        guardLaraHair = guardLaraHair && atlas->laraHairMaterials && blendMask == getBlendMask(0);
++        if (guardLaraHair) {
++            // Each guarded run may split a range. Check capacity before changing any.
++            int ranges = 0, lastTile = -1;
++            for (int i = 0; i < mesh.fCount; ++i) {
++                const TR::Face &face = mesh.faces[i];
++                const TR::TextureInfo *guarded = atlas->getLaraHairTexture(face);
++                const int faceTile = guarded ? guarded->tile :
++                                     face.colored ? whiteObject.tile : level->objectTextures[face.flags.texture].tile;
++                ranges += lastTile != faceTile;
++                lastTile = faceTile;
++            }
++            guardLaraHair = geom.count + ranges <= COUNT(geom.ranges);
++        }
++    #endif
+         bool isOpaque = true;
+ 
+         for (int j = 0; j < mesh.fCount; j++) {
+@@ -1219,7 +1242,14 @@ struct MeshBuilder {
+             //if (level->version & TR::VER_PSX) {
+             //    f.colored = false; // PSX version has colored textures... not yet :)
+             //}
+-            TR::TextureInfo &t = f.colored ? (useRoomTex ? whiteRoom : whiteObject) : level->objectTextures[f.flags.texture];
++            TR::TextureInfo *material = f.colored ? (useRoomTex ? &whiteRoom : &whiteObject) : &level->objectTextures[f.flags.texture];
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            if (guardLaraHair) {
++                if (TR::TextureInfo *guarded = atlas->getLaraHairTexture(f))
++                    material = guarded;
++            }
++        #endif
++            TR::TextureInfo &t = *material;
+ 
+             int texAttrib = forceOpaque ? 0 : t.attribute;
+ 

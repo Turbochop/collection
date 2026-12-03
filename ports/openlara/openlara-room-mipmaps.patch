@@ -1,0 +1,355 @@
+diff --git a/src/texture.h b/src/texture.h
+index 4eeaadc..2881cff 100644
+--- a/src/texture.h
++++ b/src/texture.h
+@@ -4,6 +4,103 @@
+ #include "core.h"
+ #include "format.h"
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && !defined(_GAPI_GLES)
++    #define OPENLARA_FFP_WORLD_MIPS
++    #include <vector>
++
++namespace OpaqueRoomMipmaps {
++    enum Mode { ORIGINAL, B, C, BILINEAR, TRILINEAR };
++
++    static Mode mode = ORIGINAL;
++
++    static const char *name(Mode value) {
++        switch (value) {
++            case B: return "B";
++            case C: return "C";
++            case BILINEAR: return "bilinear";
++            case TRILINEAR: return "trilinear";
++            default: return "original";
++        }
++    }
++
++    static bool linearWithinMip(Mode value) {
++        return value == BILINEAR || value == TRILINEAR;
++    }
++
++    static GLenum minification() {
++        switch (mode) {
++            case B: return GL_NEAREST_MIPMAP_NEAREST;
++            case C: return GL_NEAREST_MIPMAP_LINEAR;
++            case BILINEAR: return GL_LINEAR_MIPMAP_NEAREST;
++            case TRILINEAR: return GL_LINEAR_MIPMAP_LINEAR;
++            default: return GL_LINEAR;
++        }
++    }
++
++    static GLenum magnification() {
++        return linearWithinMip(mode) || mode == ORIGINAL ? GL_LINEAR : GL_NEAREST;
++    }
++
++    static void configure() {
++        const char *option = getenv("OPENLARA_WORLD_MIPMAPS");
++        if (!option || !*option)
++            return;
++
++        Mode requested = ORIGINAL;
++        if (strcmp(option, "B") == 0)
++            requested = B;
++        else if (strcmp(option, "C") == 0)
++            requested = C;
++        else if (strcmp(option, "bilinear") == 0)
++            requested = BILINEAR;
++        else if (strcmp(option, "trilinear") == 0)
++            requested = TRILINEAR;
++        else if (strcmp(option, "original") != 0) {
++            fprintf(stderr, "OPENLARA_WORLD_MIPMAPS invalid setting '%s'; using original (valid: original, B, C, bilinear, trilinear)\n", option);
++            return;
++        }
++
++        GLint sampleBuffers = -1, samples = -1;
++        glGetIntegerv(GL_SAMPLE_BUFFERS, &sampleBuffers);
++        glGetIntegerv(GL_SAMPLES, &samples);
++        const char *driverMips = getenv("PND_MIPMAPS");
++        // The Pinedra driver-wide override would also change models, sprites and UI.
++        const bool driverMipOverride = driverMips && atoi(driverMips) > 0;
++        const bool withoutMSAA = sampleBuffers == 0 && samples == 0;
++        const bool trialMSAA = linearWithinMip(requested) && sampleBuffers == 1 && samples == 2;
++        if (requested == ORIGINAL || (!driverMipOverride && (withoutMSAA || trialMSAA)))
++            mode = requested;
++
++        fprintf(stderr, "OPENLARA_WORLD_MIPMAPS requested=%s effective=%s sample_buffers=%d samples=%d driver_mip_override=%d\n",
++                name(requested), name(mode), sampleBuffers, samples, int(driverMipOverride));
++        if (mode != ORIGINAL) {
++            fprintf(stderr, "OPENLARA_WORLD_MIPMAPS requested_min=0x%x requested_mag=0x%x\n",
++                    unsigned(minification()), unsigned(magnification()));
++        }
++    }
++
++    static void downsample(std::vector<uint32> &pixels, int width, int height) {
++        const int nextWidth = max(width / 2, 1), nextHeight = max(height / 2, 1);
++        for (int y = 0; y < nextHeight; ++y) {
++            const int y0 = y * 2, y1 = min(y0 + 1, height - 1);
++            for (int x = 0; x < nextWidth; ++x) {
++                const int x0 = x * 2, x1 = min(x0 + 1, width - 1);
++                const uint32 a = pixels[y0 * width + x0], b = pixels[y0 * width + x1];
++                const uint32 c = pixels[y1 * width + x0], d = pixels[y1 * width + x1];
++                uint32 pixel = 0;
++                for (unsigned shift = 0; shift < 32; shift += 8) {
++                    const unsigned sum = ((a >> shift) & 255) + ((b >> shift) & 255)
++                                       + ((c >> shift) & 255) + ((d >> shift) & 255);
++                    pixel |= ((sum + 2) / 4) << shift;
++                }
++                pixels[y * nextWidth + x] = pixel;
++            }
++        }
++        pixels.resize(nextWidth * nextHeight);
++    }
++}
++#endif
++
+ struct Texture : GAPI::Texture {
+ 
+     #ifdef SPLIT_BY_TILE
+@@ -37,10 +134,18 @@ struct Texture : GAPI::Texture {
+         #else
+             Texture *tiles[32];
+ 
++            #ifdef OPENLARA_FFP_WORLD_MIPS
++                Texture **opaqueRoomTiles = NULL;
++                int opaqueRoomTileCount = 0;
++            #endif
++
+             struct Tile {
+                 uint32 width;
+                 uint32 height;
+                 uint32 *data;
++            #ifdef OPENLARA_FFP_WORLD_MIPS
++                bool replacement = false;
++            #endif
+             };
+ 
+             Texture(Tile *tiles, int tilesCount) : GAPI::Texture(256, 256, 1, OPT_PROXY) {
+@@ -62,6 +167,121 @@ struct Texture : GAPI::Texture {
+             tiles[tile]->bind(0);
+         #endif
+         }
++    #ifdef OPENLARA_FFP_WORLD_MIPS
++        void bindOpaqueRoomTile(uint16 tile, uint16 clut) {
++            if (tile < opaqueRoomTileCount && opaqueRoomTiles[tile])
++                opaqueRoomTiles[tile]->bind(sDiffuse);
++            else
++                bindTile(tile, clut);
++        }
++
++        static void copyAtlasRect(uint32 *pixels, const uint32 *data, const TR::TextureInfo &tex) {
++            const short4 uv = tex.getMinMax();
++            const int left = clamp(int(uv.x), 0, 256), right = clamp(int(uv.z) + 1, 0, 256);
++            const int top = clamp(int(uv.y), 0, 256), bottom = clamp(int(uv.w) + 1, 0, 256);
++            if (right <= left)
++                return;
++            for (int y = top; y < bottom; ++y) {
++                const int offset = y * 256 + left;
++                memcpy(pixels + offset, data + offset, (right - left) * sizeof(uint32));
++            }
++        }
++
++        static Texture *makeOpaqueRoomMipPage(std::vector<uint32> &pixels, int width, int height,
++                                              size_t &baseBytes, size_t &mipBytes) {
++            Texture *page = new Texture(width, height, 1, FMT_RGBA, 0, pixels.data());
++            const GAPI::FormatDesc format = page->getFormat();
++            size_t byteCount = 0;
++            for (int level = 0; ; ++level) {
++                if (level) {
++                    glTexImage2D(GL_TEXTURE_2D, level, format.ifmt, width, height, 0, format.fmt,
++                                 format.type, pixels.data());
++                    byteCount += size_t(width) * height * sizeof(uint32);
++                }
++
++                GLint reportedWidth = 0, reportedHeight = 0;
++                glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_WIDTH, &reportedWidth);
++                glGetTexLevelParameteriv(GL_TEXTURE_2D, level, GL_TEXTURE_HEIGHT, &reportedHeight);
++                if (reportedWidth != width || reportedHeight != height) {
++                    fprintf(stderr, "OPENLARA_WORLD_MIPMAPS missing level=%d expected=%dx%d reported=%dx%d\n",
++                            level, width, height, reportedWidth, reportedHeight);
++                    page->unbind(sDiffuse);
++                    delete page;
++                    return NULL;
++                }
++                if (!level)
++                    baseBytes += size_t(width) * height * sizeof(uint32);
++                if (width == 1 && height == 1)
++                    break;
++
++                OpaqueRoomMipmaps::downsample(pixels, width, height);
++                width = max(width / 2, 1);
++                height = max(height / 2, 1);
++            }
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, OpaqueRoomMipmaps::magnification());
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, OpaqueRoomMipmaps::minification());
++            mipBytes += byteCount;
++            return page;
++        }
++
++        void initOpaqueRoomMipmaps(const Tile *source, const TR::Level &level) {
++            if (OpaqueRoomMipmaps::mode == OpaqueRoomMipmaps::ORIGINAL || level.tilesCount <= 0)
++                return;
++            if (level.version == TR::VER_TR1_SAT) {
++                fprintf(stderr, "OPENLARA_WORLD_MIPMAPS level=%d using original Saturn layout\n", int(level.id));
++                return;
++            }
++
++            const int started = osGetTimeMS();
++            opaqueRoomTileCount = level.tilesCount;
++            opaqueRoomTiles = new Texture*[opaqueRoomTileCount]();
++            GLint previousBinding = 0;
++            glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousBinding);
++            GAPI::Texture *previousTexture = Core::active.textures[sDiffuse];
++
++            size_t baseBytes = 0, mipBytes = 0;
++            int ready = 0;
++            std::vector<uint32> pixels;
++            for (int i = 0; i < opaqueRoomTileCount; ++i) {
++                const Tile &tile = source[i];
++                const int width = tile.width, height = tile.height;
++                if (!tile.data || width <= 0 || height <= 0 ||
++                    (width & (width - 1)) || (height & (height - 1)))
++                    continue;
++
++                if (tile.replacement) {
++                    pixels.assign(tile.data, tile.data + size_t(width) * height);
++                } else {
++                    // Normal pages initialize only the referenced texture rectangles.
++                    // Keep all existing material texels and leave unassigned texels clear.
++                    pixels.assign(256 * 256, 0);
++                    for (int j = 0; j < level.objectTexturesCount; ++j) {
++                        const TR::TextureInfo &tex = level.objectTextures[j];
++                        if (tex.tile == i)
++                            copyAtlasRect(pixels.data(), tile.data, tex);
++                    }
++                    for (int j = 0; j < level.spriteTexturesCount; ++j) {
++                        const TR::TextureInfo &tex = level.spriteTextures[j];
++                        if (tex.tile == i)
++                            copyAtlasRect(pixels.data(), tile.data, tex);
++                    }
++                }
++
++                size_t pageBaseBytes = 0;
++                opaqueRoomTiles[i] = makeOpaqueRoomMipPage(pixels, width, height, pageBaseBytes, mipBytes);
++                if (opaqueRoomTiles[i]) {
++                    ++ready;
++                    baseBytes += pageBaseBytes;
++                }
++            }
++
++            glBindTexture(GL_TEXTURE_2D, previousBinding);
++            Core::active.textures[sDiffuse] = previousTexture;
++            fprintf(stderr, "OPENLARA_WORLD_MIPMAPS level=%d mode=%s explicit_pages=%d fallback_pages=%d rgba_base_bytes=%zu rgba_mip_bytes=%zu preparation_ms=%d\n",
++                    int(level.id), OpaqueRoomMipmaps::name(OpaqueRoomMipmaps::mode), ready, opaqueRoomTileCount - ready,
++                    baseBytes, mipBytes, osGetTimeMS() - started);
++        }
++    #endif
+     #endif
+ 
+ #if defined(SPLIT_BY_TILE) && defined(_GAPI_GL)
+@@ -156,6 +376,15 @@ struct Texture : GAPI::Texture {
+     }
+ 
+     virtual ~Texture() {
++        #if defined(SPLIT_BY_TILE) && defined(OPENLARA_FFP_WORLD_MIPS)
++            for (int i = 0; i < opaqueRoomTileCount; ++i) {
++                Texture *page = opaqueRoomTiles[i];
++                if (page && Core::active.textures[sDiffuse] == page)
++                    page->unbind(sDiffuse);
++                delete page;
++            }
++            delete[] opaqueRoomTiles;
++        #endif
+         #if !defined(_GAPI_SW) && !defined(_GAPI_GU)
+             #ifdef SPLIT_BY_TILE
+                 for (int i = 0; i < COUNT(tiles); i++)
+diff --git a/src/level.h b/src/level.h
+index 5451bec..486bb28 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -1983,6 +1983,9 @@ struct Level : IGame {
+                     Stream stream(buf);
+                     delete[] tiles[i].data;
+                     tiles[i].data = (uint32*)Texture::LoadPNG(stream, tiles[i].width, tiles[i].height);
++                #ifdef OPENLARA_FFP_WORLD_MIPS
++                    tiles[i].replacement = true;
++                #endif
+                 }
+             }
+ 
+@@ -1991,6 +1994,9 @@ struct Level : IGame {
+             atlasSprites =
+             atlasGlyphs  = new Texture(tiles, pages);
+             atlasRooms->setFilterQuality(Core::settings.detail.filter);
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            atlasRooms->initOpaqueRoomMipmaps(tiles, level);
++        #endif
+ 
+             for (int i = 0; i < pages; i++)
+                 delete[] tiles[i].data;
+diff --git a/src/mesh.h b/src/mesh.h
+index 8b96ddf..a888082 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -1456,6 +1456,18 @@ struct MeshBuilder {
+         dynMesh->render(dynRange);
+     }
+ 
++#ifdef SPLIT_BY_TILE
++    void bindRoomGeometryTile(uint16 tile, uint16 clut) {
++    #ifdef OPENLARA_FFP_WORLD_MIPS
++        if (transparent == 0 && Core::pass == Core::passCompose) {
++            atlas->bindOpaqueRoomTile(tile, clut);
++            return;
++        }
++    #endif
++        atlas->bindTile(tile, clut);
++    }
++#endif
++
+     void renderRoomGeometry(int roomIndex, uint32 muzzleMask = 0, const vec3 *waterTint = NULL) {
+         uint32 receiverMask = 0;
+         const TR::Room &room = level->rooms[roomIndex];
+@@ -1471,7 +1483,7 @@ struct MeshBuilder {
+ 
+         #ifdef SPLIT_BY_TILE
+             int clutOffset = level->rooms[roomIndex].flags.water ? 512 : 0;
+-            atlas->bindTile(range.tile, range.clut + clutOffset);
++            bindRoomGeometryTile(range.tile, range.clut + clutOffset);
+         #endif
+ 
+         #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+@@ -1500,7 +1512,7 @@ struct MeshBuilder {
+                         || clut != t.clut
+                     #endif
+                         ) {
+-                        atlas->bindTile(tile, clut);
++                        bindRoomGeometryTile(tile, clut);
+                         renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics);
+                         tile = t.tile;
+                         clut = t.clut;
+@@ -1518,7 +1530,7 @@ struct MeshBuilder {
+ 
+             if (iCount) {
+             #ifdef SPLIT_BY_TILE
+-                atlas->bindTile(tile, clut);
++                bindRoomGeometryTile(tile, clut);
+             #endif
+                 renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics);
+             }
+diff --git a/src/platform/sdl2/main.cpp b/src/platform/sdl2/main.cpp
+index 33621da..e564a10 100644
+--- a/src/platform/sdl2/main.cpp
++++ b/src/platform/sdl2/main.cpp
+@@ -611,6 +611,11 @@ int main(int argc, char **argv) {
+ 
+     SDL_GLContext context = SDL_GL_CreateContext(sdl_window);
+ 
++#ifdef OPENLARA_FFP_WORLD_MIPS
++    if (context)
++        OpaqueRoomMipmaps::configure();
++#endif
++
+     SDL_ShowCursor(SDL_DISABLE);
+ 
+     const char *home;

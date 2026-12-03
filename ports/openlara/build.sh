@@ -25,6 +25,9 @@ PATCHES=(
     openlara-pinedra.patch
     openlara-fixed-function.patch
     openlara-controller-hotplug.patch
+    openlara-room-mipmaps.patch
+    openlara-caves-ridge.patch
+    openlara-lara-hair.patch
 )
 
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"

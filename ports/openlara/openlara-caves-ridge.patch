@@ -1,0 +1,387 @@
+diff --git a/src/level.h b/src/level.h
+index 486bb28..09eac28 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -649,13 +649,24 @@ struct Level : IGame {
+         int16 eyeRoom;
+         float eye, aspect;
+         Core::Pass pass;
++    #ifdef OPENLARA_FFP_WORLD_MIPS
++        MeshBuilder &captureMesh;
++        bool restoreRidgeCapture;
++    #endif
+ 
+-        explicit SceneCaptureState(Camera *camera) : camera(camera), active(Core::active),
++        SceneCaptureState(Camera *camera, MeshBuilder *mesh) : camera(camera), active(Core::active),
+             renderState(Core::renderState), viewport(Core::viewport), scissor(Core::scissor),
+             viewInv(Core::mViewInv), view(Core::mView), proj(Core::mProj), viewProj(Core::mViewProj),
+             model(Core::mModel), basis(Core::basis), viewPos(Core::viewPos), params(Core::params),
+             frustum(*camera->frustum), eyeRoom(camera->eye.room), eye(Core::eye), aspect(camera->aspect),
+-            pass(Core::pass) {
++            pass(Core::pass)
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            , captureMesh(*mesh), restoreRidgeCapture(mesh->suppressRidgeCapture)
++        #endif
++        {
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            captureMesh.suppressRidgeCapture = true;
++        #endif
+             GAPI::beginFramebufferCapture(framebuffer);
+             Core::pushLights();
+             Core::renderState &= ~RS_TARGET;
+@@ -663,6 +674,9 @@ struct Level : IGame {
+         }
+ 
+         ~SceneCaptureState() {
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            captureMesh.suppressRidgeCapture = restoreRidgeCapture;
++        #endif
+             Core::mViewInv = viewInv;
+             Core::mView = view;
+             Core::mProj = proj;
+@@ -705,7 +719,7 @@ struct Level : IGame {
+             return;
+ 
+         // Capture before the main view needs its window depth buffer.
+-        SceneCaptureState capture(camera);
++        SceneCaptureState capture(camera, mesh);
+         Core::resetLights();
+         Core::pass = Core::passAmbient;
+         setupBinding();
+@@ -742,7 +756,7 @@ struct Level : IGame {
+         Texture *target = previous;
+         bool captured = false;
+         {
+-            SceneCaptureState capture(camera);
++            SceneCaptureState capture(camera, mesh);
+             if (!target || target->origWidth != width || target->origHeight != height)
+                 target = new Texture(width, height, 1, FMT_RGBA, OPT_TARGET);
+ 
+diff --git a/src/mesh.h b/src/mesh.h
+index 8442f52..b7919b9 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -156,6 +156,14 @@ struct MeshBuilder {
+         }
+     };
+ 
++#ifdef OPENLARA_FFP_WORLD_MIPS
++    struct RidgeFaceRange {
++        int iStart, iEnd, vStart, vEnd, slot;
++    };
++    Geometry ridgeGeometry;
++    bool suppressRidgeCapture = false;
++#endif
++
+     struct Dynamic {
+         uint16 count;
+         uint16 *faces;
+@@ -257,6 +265,18 @@ struct MeshBuilder {
+ 
+             roomRemoveWaterSurfaces(r, iCount, vCount);
+ 
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            if (i == 0 && atlas->hasRidgePages()) {
++                for (int j = 0; j < d.fCount; ++j) {
++                    const TR::Face &face = d.faces[j];
++                    if (ridgeFaceSlot(face) < 0)
++                        continue;
++                    iCount += (face.triangle ? 3 : 6) * (face.flags.doubleSided ? 2 : 1);
++                    vCount += face.triangle ? 3 : 4;
++                }
++            }
++        #endif
++
+             for (int j = 0; j < r.meshesCount; j++) {
+                 TR::Room::Mesh &m = r.meshes[j];
+                 TR::StaticMesh *s = &level->staticMeshes[m.meshIndex];
+@@ -361,13 +381,20 @@ struct MeshBuilder {
+             if (Core::settings.detail.water > Core::Settings::MEDIUM)
+                 buildWaterVolume(i, indices, vertices, iCount, vCount, vStartRoom);
+ 
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            std::vector<RidgeFaceRange> ridgeFaces;
++        #endif
+             for (int transp = 0; transp < 3; transp++) { // opaque, opacity
+                 int blendMask = getBlendMask(transp);
+ 
+                 Geometry &geom = range.geometry[transp];
+ 
+             // room geometry
+-                buildRoom(geom, range.dynamic + transp, blendMask, room, level, indices, vertices, iCount, vCount, vStartRoom);
++                buildRoom(geom, range.dynamic + transp, blendMask, room, level, indices, vertices, iCount, vCount, vStartRoom
++                #ifdef OPENLARA_FFP_WORLD_MIPS
++                    , i == 0 && transp == 0 && atlas->hasRidgePages() ? &ridgeFaces : NULL
++                #endif
++                );
+ 
+             // static meshes
+                 for (int j = 0; j < room.meshesCount; j++) {
+@@ -385,6 +412,10 @@ struct MeshBuilder {
+ 
+                 geom.finish(iCount);
+             }
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            if (!ridgeFaces.empty())
++                buildRidgeGeometry(range.geometry[0], ridgeFaces, indices, vertices, iCount, vCount);
++        #endif
+ 
+         // rooms sprites
+         #ifdef MERGE_SPRITES
+@@ -644,6 +675,11 @@ struct MeshBuilder {
+                 for (int k = 0; k < r.geometry[j].count; k++)
+                     r.geometry[j].ranges[k].aIndex = rangeRoom.aIndex;
+ 
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            if (i == 0)
++                for (int k = 0; k < ridgeGeometry.count; ++k)
++                    ridgeGeometry.ranges[k].aIndex = rangeRoom.aIndex;
++        #endif
+             r.sprites.aIndex = rangeRoom.aIndex;
+             r.waterVolume.aIndex = rangeRoom.aIndex;
+         }
+@@ -1025,7 +1061,97 @@ struct MeshBuilder {
+         return 1 << texAttribute;
+     }
+ 
+-    void buildRoom(Geometry &geom, Dynamic *dyn, int blendMask, const TR::Room &room, TR::Level *level, Index *indices, Vertex *vertices, int &iCount, int &vCount, int vStart) {
++#ifdef OPENLARA_FFP_WORLD_MIPS
++    int ridgeFaceSlot(const TR::Face &face) const {
++        if (face.water || face.colored || face.effects.additive || face.flags.texture >= level->objectTexturesCount)
++            return -1;
++        const TR::TextureInfo &texture = level->objectTextures[face.flags.texture];
++        return texture.attribute || texture.animated ? -1 : Texture::ridgeMaterialSlot(face.flags.texture);
++    }
++
++    bool addRidgeRange(const MeshRange &source, int first, int end, uint16 tile) {
++        if (first == end)
++            return true;
++        if (ridgeGeometry.count) {
++            MeshRange &previous = ridgeGeometry.ranges[ridgeGeometry.count - 1];
++            if (previous.tile == tile && previous.clut == source.clut && previous.vStart == source.vStart &&
++                previous.iStart + previous.iCount == first) {
++                previous.iCount += end - first;
++                return true;
++            }
++        }
++        if (ridgeGeometry.count == COUNT(ridgeGeometry.ranges))
++            return false;
++        MeshRange &dest = ridgeGeometry.ranges[ridgeGeometry.count++];
++        dest = source;
++        dest.tile = tile;
++        dest.iStart = first;
++        dest.iCount = end - first;
++        return true;
++    }
++
++    bool appendRidgeGeometry(const Geometry &base, const std::vector<RidgeFaceRange> &faces,
++                             Index *indices, Vertex *vertices, int &iCount, int &vCount) {
++        size_t faceIndex = 0;
++        for (int i = 0; i < base.count; ++i) {
++            const MeshRange &range = base.ranges[i];
++            int cursor = range.iStart;
++            const int end = range.iStart + range.iCount;
++            while (faceIndex < faces.size() && faces[faceIndex].iStart < end) {
++                const RidgeFaceRange &face = faces[faceIndex++];
++                if (face.iStart < cursor || face.iEnd > end ||
++                    !addRidgeRange(range, cursor, face.iStart, range.tile))
++                    return false;
++
++                const int first = iCount, delta = vCount - face.vStart;
++                if (vCount + face.vEnd - face.vStart - range.vStart > 65535)
++                    return false;
++                for (int index = face.iStart; index < face.iEnd; ++index)
++                    indices[iCount++] = Index(indices[index] + delta);
++                for (int v = face.vStart; v < face.vEnd; ++v) {
++                    const Vertex &source = vertices[v];
++                    // PC room pages use 128 fixed-point units per texel and a 64-unit center offset.
++                    const int x = int(source.texCoord.x) - Texture::RidgeSourceX * 128;
++                    const int y = int(source.texCoord.y) - Texture::RidgeSourceY * 128;
++                    if (x < 0 || x >= 64 * 128 || y < 0 || y >= (face.slot < 2 ? 64 : 48) * 128 ||
++                        x % 128 != 64 || y % 128 != 64)
++                        return false;
++                    Vertex &guarded = vertices[vCount++];
++                    guarded = source;
++                    guarded.texCoord.x = short(x * 2 + Texture::RidgeInset * 256);
++                    guarded.texCoord.y = short(y * 2 + Texture::RidgeInset * 256);
++                }
++                if (!addRidgeRange(range, first, iCount, Texture::RidgeFirstPage + face.slot / 2))
++                    return false;
++                cursor = face.iEnd;
++            }
++            if (!addRidgeRange(range, cursor, end, range.tile))
++                return false;
++        }
++        return faceIndex == faces.size();
++    }
++
++    void buildRidgeGeometry(const Geometry &base, const std::vector<RidgeFaceRange> &faces,
++                            Index *indices, Vertex *vertices, int &iCount, int &vCount) {
++        const int firstIndex = iCount, firstVertex = vCount;
++        if (faces.size() != 55 || !appendRidgeGeometry(base, faces, indices, vertices, iCount, vCount)) {
++            ridgeGeometry.count = 0;
++            iCount = firstIndex;
++            vCount = firstVertex;
++            LOG("OPENLARA_RIDGE_GUARD fallback=geometry faces=%zu\n", faces.size());
++            return;
++        }
++        LOG("OPENLARA_RIDGE_GUARD active=1 room=0 faces=%zu alternate_ranges=%d extra_vertices=%d extra_indices=%d\n",
++            faces.size(), ridgeGeometry.count, vCount - firstVertex, iCount - firstIndex);
++    }
++#endif
++
++    void buildRoom(Geometry &geom, Dynamic *dyn, int blendMask, const TR::Room &room, TR::Level *level,
++                   Index *indices, Vertex *vertices, int &iCount, int &vCount, int vStart
++                #ifdef OPENLARA_FFP_WORLD_MIPS
++                   , std::vector<RidgeFaceRange> *guarded
++                #endif
++    ) {
+         const TR::Room::Data &d = room.data;
+ 
+         if (dyn) {
+@@ -1055,7 +1181,14 @@ struct MeshBuilder {
+             if (!geom.validForTile(t.tile, t.clut))
+                 geom.getNextRange(vStart, iCount, t.tile, t.clut);
+ 
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            const RidgeFaceRange original = { iCount, 0, vCount, 0, guarded ? ridgeFaceSlot(f) : -1 };
++        #endif
+             ADD_ROOM_FACE(indices, iCount, vCount, vStart, vertices, f, t);
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            if (original.slot >= 0)
++                guarded->push_back({ original.iStart, iCount, original.vStart, vCount, original.slot });
++        #endif
+         }
+ 
+     // if room has non-static polygons, fill the list of dynamic faces
+@@ -1480,7 +1613,14 @@ struct MeshBuilder {
+         if (Core::pass == Core::passCompose && viewUnderwater)
+             waterTint = &WATER_TINT;
+     #endif
+-        Geometry &geom = rooms[roomIndex].geometry[transparent];
++        Geometry &original = rooms[roomIndex].geometry[transparent];
++    #ifdef OPENLARA_FFP_WORLD_MIPS
++        const bool padded = roomIndex == 0 && transparent == 0 && Core::pass == Core::passCompose &&
++                            !suppressRidgeCapture && !Core::defaultTarget && ridgeGeometry.count;
++        Geometry &geom = padded ? ridgeGeometry : original;
++    #else
++        Geometry &geom = original;
++    #endif
+         for (int i = 0; i < geom.count; i++) {
+             MeshRange &range = geom.ranges[i];
+ 
+diff --git a/src/texture.h b/src/texture.h
+index c7c790c..c73a6c5 100644
+--- a/src/texture.h
++++ b/src/texture.h
+@@ -103,6 +103,7 @@ struct Texture : GAPI::Texture {
+             #ifdef OPENLARA_FFP_WORLD_MIPS
+                 Texture **opaqueRoomTiles = NULL;
+                 int opaqueRoomTileCount = 0;
++                Texture *ridgePages[2] = {};
+             #endif
+ 
+             struct Tile {
+@@ -135,7 +136,9 @@ struct Texture : GAPI::Texture {
+         }
+     #ifdef OPENLARA_FFP_WORLD_MIPS
+         void bindOpaqueRoomTile(uint16 tile, uint16 clut) {
+-            if (tile < opaqueRoomTileCount && opaqueRoomTiles[tile])
++            if (tile >= RidgeFirstPage && tile < RidgeFirstPage + COUNT(ridgePages))
++                ridgePages[tile - RidgeFirstPage]->bind(sDiffuse);
++            else if (tile < opaqueRoomTileCount && opaqueRoomTiles[tile])
+                 opaqueRoomTiles[tile]->bind(sDiffuse);
+             else
+                 bindTile(tile, clut);
+@@ -191,6 +194,71 @@ struct Texture : GAPI::Texture {
+             return page;
+         }
+ 
++        enum { RidgeFirstPage = 32, RidgeSide = 128, RidgeInset = 32, RidgeSourceX = 128, RidgeSourceY = 192 };
++
++        static const int *ridgeMaterialIds() {
++            static const int ids[] = { 0, 38, 24, 41 };
++            return ids;
++        }
++
++        static int ridgeMaterialSlot(int material) {
++            const int *ids = ridgeMaterialIds();
++            for (int i = 0; i < 4; ++i)
++                if (ids[i] == material)
++                    return i;
++            return -1;
++        }
++
++        bool hasRidgePages() const {
++            return ridgePages[0] && ridgePages[1];
++        }
++
++        void initRidgePages(const Tile &source, const TR::Level &level) {
++            const char *setting = getenv("OPENLARA_RIDGE_GUARD");
++            if (!setting || strcmp(setting, "1") != 0 || level.id != TR::LVL_TR1_1)
++                return;
++            if (level.version != TR::VER_TR1_PC || level.objectTexturesCount <= 41 || source.replacement ||
++                source.width != 256 || source.height != 256 || !source.data || !level.roomsCount ||
++                level.rooms[0].alternateRoom >= 0) {
++                LOG("OPENLARA_RIDGE_GUARD fallback=unexpected-caves-atlas\n");
++                return;
++            }
++            for (int room = 1; room < level.roomsCount; ++room) {
++                if (level.rooms[room].alternateRoom == 0) {
++                    LOG("OPENLARA_RIDGE_GUARD fallback=alternate-room\n");
++                    return;
++                }
++            }
++
++            const int *ids = ridgeMaterialIds();
++            for (int i = 0; i < 4; ++i) {
++                const TR::TextureInfo &tex = level.objectTextures[ids[i]];
++                const short4 rect = tex.getMinMax();
++                if (tex.tile || tex.clut || tex.attribute || tex.animated ||
++                    rect.x != RidgeSourceX || rect.y != RidgeSourceY || rect.z != RidgeSourceX + 63 ||
++                    rect.w != RidgeSourceY + (i < 2 ? 63 : 47)) {
++                    LOG("OPENLARA_RIDGE_GUARD fallback=texture-metadata material=%d\n", ids[i]);
++                    return;
++                }
++            }
++
++            size_t baseBytes = 0, mipBytes = 0;
++            for (int crop = 0; crop < 2; ++crop) {
++                const int height = crop == 0 ? 64 : 48;
++                std::vector<uint32> pixels(RidgeSide * RidgeSide);
++                for (int y = 0; y < RidgeSide; ++y) {
++                    const int sy = RidgeSourceY + clamp(y - RidgeInset, 0, height - 1);
++                    for (int x = 0; x < RidgeSide; ++x) {
++                        const int sx = RidgeSourceX + clamp(x - RidgeInset, 0, 63);
++                        pixels[y * RidgeSide + x] = source.data[sy * source.width + sx];
++                    }
++                }
++                ridgePages[crop] = makeOpaqueRoomMipPage(pixels, RidgeSide, RidgeSide, baseBytes, mipBytes);
++            }
++            LOG("OPENLARA_RIDGE_GUARD pages=%d base_bytes=%zu mip_bytes=%zu\n",
++                int(ridgePages[0] != NULL) + int(ridgePages[1] != NULL), baseBytes, mipBytes);
++        }
++
+         void initOpaqueRoomMipmaps(const Tile *source, const TR::Level &level) {
+             if (OpaqueRoomMipmaps::mode == OpaqueRoomMipmaps::ORIGINAL || level.tilesCount <= 0)
+                 return;
+@@ -242,6 +310,7 @@ struct Texture : GAPI::Texture {
+                 }
+             }
+ 
++            initRidgePages(source[0], level);
+             glBindTexture(GL_TEXTURE_2D, previousBinding);
+             Core::active.textures[sDiffuse] = previousTexture;
+             fprintf(stderr, "OPENLARA_WORLD_MIPMAPS level=%d mode=%s explicit_pages=%d fallback_pages=%d rgba_base_bytes=%zu rgba_mip_bytes=%zu preparation_ms=%d\n",
+@@ -351,6 +420,11 @@ struct Texture : GAPI::Texture {
+                 delete page;
+             }
+             delete[] opaqueRoomTiles;
++            for (Texture *page : ridgePages) {
++                if (page && Core::active.textures[sDiffuse] == page)
++                    page->unbind(sDiffuse);
++                delete page;
++            }
+         #endif
+         #if !defined(_GAPI_SW) && !defined(_GAPI_GU)
+             #ifdef SPLIT_BY_TILE

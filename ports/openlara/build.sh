@@ -29,6 +29,7 @@ PATCHES=(
     openlara-caves-ridge.patch
     openlara-lara-hair.patch
     openlara-crystal-mesh.patch
+    openlara-lightning-flash.patch
 )
 
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"

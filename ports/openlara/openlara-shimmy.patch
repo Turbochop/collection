@@ -1,0 +1,55 @@
+diff --git a/src/lara.h b/src/lara.h
+index 528a81c..5699642 100644
+--- a/src/lara.h
++++ b/src/lara.h
+@@ -3659,6 +3659,39 @@ struct Lara : Character {
+         return false;
+     }
+ 
++    void moveAlongLedge(const vec3 &vel) {
++        const int room = getRoomIndex();
++        const vec3 normal = getDir();
++        const vec3 tangent(normal.z, 0.0f, -normal.x);
++        const float travel = vel.dot(tangent);
++        if (fabsf(travel) <= EPS)
++            return;
++
++        vec3 next = pos + tangent * travel;
++        vec3 hand = next + normal * (LARA_RADIUS + 2.0f);
++        hand.y -= LARA_HANG_OFFSET;
++        const vec3 shoulder = tangent * LARA_RADIUS;
++        TR::Level::FloorInfo grip, left, right, body;
++        getFloorInfo(room, hand, grip);
++        getFloorInfo(room, hand - shoulder, left);
++        getFloorInfo(room, hand + shoulder, right);
++
++        // Lara hangs below the lip even where the slot above it is narrow.
++        // Follow the slope at her hands, while both sides still share the ledge.
++        next.y = grip.floor + LARA_HANG_OFFSET;
++        getFloorInfo(room, next + shoulder * (travel > 0.0f ? 1.0f : -1.0f), body);
++        if (fabsf(grip.floor - hand.y) > 256.0f || fabsf(left.floor - right.floor) >= 60.0f ||
++            body.floor - next.y < 200.0f || body.ceiling >= next.y - LARA_HEIGHT) {
++            animation.setAnim(ANIM_HANG, -21);
++            velocity.x = velocity.z = 0.0f;
++            return;
++        }
++
++        pos = next;
++        collision.side = Collision::NONE;
++        updateRoom();
++    }
++
+     #ifdef _OS_3DS // for some reason move() math works incorrect on 3DS
+         #pragma GCC push_options
+         #pragma GCC optimize ("O0")
+@@ -3687,6 +3720,10 @@ struct Lara : Character {
+         }
+ 
+         bool standHang = stand == STAND_HANG && state != STATE_HANG_UP && state != STATE_HANDSTAND;
++        if (standHang && (level->version & TR::VER_TR1) && (state == STATE_HANG_LEFT || state == STATE_HANG_RIGHT)) {
++            moveAlongLedge(vel);
++            return;
++        }
+ 
+         if (standHang) {
+             maxHeight = 0;

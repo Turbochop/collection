@@ -11,8 +11,6 @@ D=${pnd_data:-$PWD}
 [ "${pnd_data_ok-1}" ] || exit 1
 # the desktop SDL reports: the largest picture the core shows
 export PND_MODE=1920x1080
-# Skip the HDMI auto low-latency query that can stall OpenLara startup.
-export PND_TV_GAME="${PND_TV_GAME:-0}"
 mkdir -p "$D/home"
 export HOME="$D/home"
 # GOG's music (the PC CD's tracks 2 to 10) as Pinedra Collection installed it until 0.20.0:

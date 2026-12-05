@@ -75,8 +75,6 @@ between different versions of the follow-up patch.
 - Distance-based crystal simplification and opaque room range culling reduce submission overhead.
   To try the measured room culling modes when starting the port from a shell, use
   `OPENLARA_AUDIT_CULL_ROOM_RANGES=trim` and `OPENLARA_AUDIT_UNION_COVERED_OPAQUE=1`.
-- The launcher skips the HDMI auto low-latency query by default. Set `PND_TV_GAME=1` in the launch
-  environment to request it.
 
 Shadow dithering is optional. Put `enabled=1` in
 `/media/fat/pinedra/settings/openlara-shadow-dither.cfg` and relaunch Tomb Raider. Set `enabled=0` to turn

@@ -1,0 +1,987 @@
+diff --git a/src/cache.h b/src/cache.h
+index d47ce3e220d4067f5fbd5e239a11ed7fbd5005a8..4c7ba44d722d9ffd9d647ebba262c644beb771c6 100644
+--- a/src/cache.h
++++ b/src/cache.h
+@@ -1097,6 +1097,10 @@ struct ZoneCache {
+             return 0;
+ 
+         TR::Level *level = game->getLevel();
++        const TR::Box &destination = level->boxes[boxEnd];
++        if (destination.overlap.block || (big && destination.overlap.blockable))
++            return 0;
++
+         memset(parents, 0xFF, sizeof(uint16) * level->boxesCount); // fill parents by 0xFFFF
+         memset(weights, 0x00, sizeof(uint16) * level->boxesCount); // zeroes weights
+ 
+diff --git a/src/enemy.h b/src/enemy.h
+index 3347204b38f0fdb9c4e5b31ac4a2c335781c70be..1d10e3f6b19df6f64faad729d1b1e2a6d320d6de 100644
+--- a/src/enemy.h
++++ b/src/enemy.h
+@@ -58,6 +58,7 @@ struct Enemy : Character {
+     int   nextState;
+ 
+     uint16 targetBox;
++    uint32 doorNavRevision;
+     vec3   waypoint;
+ 
+     float thinkTime;
+@@ -76,7 +77,7 @@ struct Enemy : Character {
+     bool  targetFromView;   // enemy in target view zone
+     bool  targetCanAttack;
+ 
+-    Enemy(IGame *game, int entity, float health, int radius, float length, float aggression) : Character(game, entity, health), ai(AI_RANDOM), mood(MOOD_SLEEP), wound(false), nextState(0), targetBox(TR::NO_BOX), thinkTime(1.0f / 30.0f), length(length), aggression(aggression), radius(radius), hitSound(-1), target(NULL), path(NULL) {
++    Enemy(IGame *game, int entity, float health, int radius, float length, float aggression) : Character(game, entity, health), ai(AI_RANDOM), mood(MOOD_SLEEP), wound(false), nextState(0), targetBox(TR::NO_BOX), doorNavRevision(level->doorNavRevision), thinkTime(1.0f / 30.0f), length(length), aggression(aggression), radius(radius), hitSound(-1), target(NULL), path(NULL) {
+         targetDist   = +INF;
+         targetInView = targetFromView = targetCanAttack = false;
+         waypoint     = pos;
+@@ -117,8 +118,8 @@ struct Enemy : Character {
+             velocity.x = velocity.z = 0.0f;
+     }
+ 
+-    bool checkPoint(int x, int z) {
+-        TR::Box &a = level->boxes[box];
++    bool checkPoint(int anchor, int x, int z) {
++        TR::Box &a = level->boxes[anchor];
+         if (a.contains(x, z))
+             return true;
+ 
+@@ -128,7 +129,7 @@ struct Enemy : Character {
+             TR::Box &b = level->boxes[o->boxIndex];
+             if (!b.contains(x, z))
+                 continue;
+-            if (big && b.overlap.blockable)
++            if (b.overlap.block || (big && b.overlap.blockable))
+                 continue;
+             if (getZones()[o->boxIndex] == zone) {
+                 int d = a.floor - b.floor;
+@@ -140,23 +141,33 @@ struct Enemy : Character {
+         return false;
+     }
+ 
+-    void clipByBox(vec3 &pos) {
++    void clipByBox(vec3 &pos, int anchor) {
+         int px = int(pos.x);
+         int pz = int(pos.z);
+         int nx = px;
+         int nz = pz;
++        const TR::Box &a = level->boxes[anchor];
+ 
+-        TR::Box &a = level->boxes[box];
+-            
+-        if (!checkPoint(px - radius, pz)) nx = a.minX + radius;
+-        if (!checkPoint(px + radius, pz)) nx = a.maxX - radius;
+-        if (!checkPoint(px, pz - radius)) nz = a.minZ + radius;
+-        if (!checkPoint(px, pz + radius)) nz = a.maxZ - radius;
++        if (!checkPoint(anchor, px - radius, pz)) nx = a.minX + radius;
++        if (!checkPoint(anchor, px + radius, pz)) nx = a.maxX - radius;
++        if (!checkPoint(anchor, px, pz - radius)) nz = a.minZ + radius;
++        if (!checkPoint(anchor, px, pz + radius)) nz = a.maxZ - radius;
+ 
+         if (px != nx) pos.x = float(nx);
+         if (pz != nz) pos.z = float(nz);
+     }
+ 
++    void clipByBox(vec3 &pos) {
++        clipByBox(pos, box);
++    }
++
++    bool canEnterBox(int boxIndex) {
++        if (boxIndex < 0 || boxIndex >= level->boxesCount || getZones()[boxIndex] != zone)
++            return false;
++        const TR::Box &b = level->boxes[boxIndex];
++        return !b.overlap.block && (boxIndex == box || !getEntity().isBigEnemy() || !b.overlap.blockable);
++    }
++
+     void collideEnemies() {
+         if (getEntity().isBigEnemy())
+             return;
+@@ -187,10 +198,22 @@ struct Enemy : Character {
+ 
+         collideEnemies();
+ 
+-        clipByBox(pos);
+-
+         TR::Level::FloorInfo info;
+-        getFloorInfo(getRoomIndex(), pos, info);
++        if (stand == STAND_GROUND) {
++            // Clip against the entered sector. An inset from the previous box can
++            // otherwise move a valid step sideways into a wall at a corner.
++            const vec3 proposed = pos;
++            getFloorInfo(getRoomIndex(), proposed, info);
++            int anchor = box;
++            if (canEnterBox(info.boxIndex) && checkPoint(box, int(proposed.x), int(proposed.z)))
++                anchor = info.boxIndex;
++            clipByBox(pos, anchor);
++            if (pos != proposed)
++                getFloorInfo(getRoomIndex(), pos, info);
++        } else {
++            clipByBox(pos);
++            getFloorInfo(getRoomIndex(), pos, info);
++        }
+         if (stand == STAND_AIR && !flying && info.floor < pos.y) {
+             stand = STAND_GROUND;
+             pos.y = info.floor;
+@@ -296,6 +319,10 @@ struct Enemy : Character {
+             game->addEntity(TR::Entity::BLOOD, target->getRoomIndex(), getJoint(joint) * offset);
+     }
+ 
++    static int random15() {
++        return int(uint64(rand()) * 0x8000u / (uint64(RAND_MAX) + 1));
++    }
++
+     Mood getMoodFixed() {
+         bool inZone = zone == target->zone;
+ 
+@@ -310,7 +337,7 @@ struct Enemy : Character {
+ 
+     Mood getMoodRandom() {
+         bool inZone = zone == target->zone;
+-        bool brave  = rand() < (mood != MOOD_ESCAPE ? 0x7800 : 0x0100) && inZone;
++        bool brave  = random15() < (mood != MOOD_ESCAPE ? 0x7800 : 0x0100) && inZone;
+             
+         if (mood == MOOD_SLEEP || mood == MOOD_STALK) {
+             if (wound && !brave)
+@@ -349,10 +376,12 @@ struct Enemy : Character {
+         targetCanAttack = targetInView && fabsf(targetVec.y) <= 256.0f;
+ 
+         int targetBoxOld = targetBox;
++        const bool navChanged = doorNavRevision != level->doorNavRevision;
++        doorNavRevision = level->doorNavRevision;
++        const bool targetReachable = canEnterBox(target->box);
++        const bool inZone = zone == target->zone;
+ 
+-        bool inZone = zone == target->zone;
+-
+-        if (target->health <= 0.0f || !inZone)
++        if (!canEnterBox(targetBox) || (targetBox == target->box && !targetReachable))
+             targetBox = TR::NO_BOX;
+ 
+     // update mood
+@@ -363,14 +392,17 @@ struct Enemy : Character {
+         }
+ 
+         mood = target->health <= 0 ? MOOD_SLEEP : (ai == AI_FIXED ? getMoodFixed() : getMoodRandom());
++        if (mood == MOOD_ESCAPE && targetBox == target->box)
++            targetBox = TR::NO_BOX;
+ 
+     // set behavior and target
+         int box;
+ 
+         switch (mood) {
+             case MOOD_SLEEP :
+-                if (targetBox == TR::NO_BOX && checkBox(box = getRandomZoneBox()) && isStalkBox(box)) {
+-                    mood = MOOD_STALK;
++                if (targetBox == TR::NO_BOX && checkBox(box = getRandomZoneBox())) {
++                    if (isStalkBox(box))
++                        mood = MOOD_STALK;
+                     gotoBox(box);
+                 }
+                 break;
+@@ -404,35 +436,97 @@ struct Enemy : Character {
+                 break;
+         }
+ 
+-        if (targetBox == TR::NO_BOX)
++        if (targetBox == TR::NO_BOX && targetReachable && mood != MOOD_ESCAPE)
+             gotoBox(target->box);
+ 
+-        if (path && (path->index == 0 || this->box != path->boxes[path->index - 1]) && this->box != path->boxes[path->index])
+-            targetBoxOld = TR::NO_BOX;
+-
+-        if (zoneOld != zone)
+-            targetBoxOld = TR::NO_BOX;
+-
+-        if (targetBoxOld != targetBox) {
+-            if (findPath(stepHeight, dropHeight, getEntity().isBigEnemy()))
++        const bool onPath = path &&
++            (this->box == path->boxes[path->index] ||
++             (path->index > 0 && this->box == path->boxes[path->index - 1]));
++        if (targetBox == TR::NO_BOX) {
++            delete path;
++            path = NULL;
++            waypoint = pos;
++        } else if (targetBoxOld != targetBox || !onPath || zoneOld != zone || navChanged) {
++            if (findPath(stepHeight, dropHeight, getEntity().isBigEnemy())) {
+                 nextWaypoint();
+-            else
++            } else {
+                 targetBox = TR::NO_BOX;
++                waypoint = pos;
++            }
++        } else if (this->box == path->boxes[path->index]) {
++            // A waypoint can be within 512 units on the wrong side of a boundary.
++            // Use the occupied navigation box to decide whether we crossed it.
++            nextWaypoint();
+         }
+ 
+-        if (targetBox != TR::NO_BOX && path) {
+-            vec3 d = pos - waypoint;
++        return true;
++    }
+ 
+-            if (fabsf(d.x) < 512 && fabsf(d.y) < 512 && fabsf(d.z) < 512)
+-                nextWaypoint();
+-        }
++    bool directGroundChase() {
++        const TR::Entity::Type kind = getEntity().type;
++        if (stand != STAND_GROUND || mood != MOOD_ATTACK || targetBox != target->box ||
++            (kind != TR::Entity::ENEMY_BEAR && kind != TR::Entity::ENEMY_REX) ||
++            fabsf(target->pos.y - pos.y) > stepHeight)
++            return false;
+ 
+-        return true;
++        // Authored long boxes can overlap many unrelated sectors. An unobstructed
++        // nearby chase does not need a detour to the other side of the same box.
++        TR::Location from, to;
++        from.room = getRoomIndex();
++        to.room = target->getRoomIndex();
++        from.pos = pos - vec3(0.0f, 256.0f, 0.0f);
++        to.pos = target->pos - vec3(0.0f, 256.0f, 0.0f);
++        return trace(from, to);
+     }
+ 
+     void nextWaypoint() {
+-        if (!path->getNextPoint(level, waypoint))
++        const bool hasNext = path->getNextPoint(level, waypoint);
++        if (hasNext && directGroundChase()) {
+             waypoint = target->pos;
++            return;
++        }
++        if (!hasNext) {
++            if (targetBox == target->box && mood != MOOD_ESCAPE) {
++                waypoint = target->pos;
++            } else {
++                const TR::Box &goal = level->boxes[targetBox];
++                waypoint = vec3(0.5f * (goal.minX + goal.maxX), goal.floor,
++                                0.5f * (goal.minZ + goal.maxZ));
++            }
++            return;
++        }
++
++        // Neighboring authored boxes may share an edge or overlap by several tiles.
++        // Bias the crossing point into the destination's exposed strip.
++        const TR::Box &from = level->boxes[path->boxes[path->index - 1]];
++        const TR::Box &to = level->boxes[path->boxes[path->index]];
++        TR::Level::FloorInfo f;
++        getFloorInfo(getRoomIndex(), waypoint, f);
++        if (f.boxIndex == path->boxes[path->index])
++            return;
++
++        const int padX = min(radius, (to.maxX - to.minX) / 2);
++        const int padZ = min(radius, (to.maxZ - to.minZ) / 2);
++        const int x = clamp(int(waypoint.x), int(to.minX + padX), int(to.maxX - padX));
++        const int z = clamp(int(waypoint.z), int(to.minZ + padZ), int(to.maxZ - padZ));
++        const vec3 candidates[] = {
++            vec3(x, waypoint.y, z),
++            vec3(x, to.floor, clamp(from.maxZ + 1 + padZ, to.minZ + padZ, to.maxZ - padZ)),
++            vec3(x, to.floor, clamp(from.minZ - 1 - padZ, to.minZ + padZ, to.maxZ - padZ)),
++            vec3(clamp(from.maxX + 1 + padX, to.minX + padX, to.maxX - padX), to.floor, z),
++            vec3(clamp(from.minX - 1 - padX, to.minX + padX, to.maxX - padX), to.floor, z),
++        };
++        float best = INF;
++        for (const vec3 &candidate : candidates) {
++            const float distance = (pos - candidate).length2();
++            if (distance >= best)
++                continue;
++            getFloorInfo(getRoomIndex(), candidate, f);
++            if (f.boxIndex == path->boxes[path->index]) {
++                waypoint = candidate;
++                best = distance;
++            }
++        }
+     }
+ 
+     uint16 getRandomZoneBox() {
+@@ -602,7 +696,7 @@ struct Wolf : Enemy {
+             case STATE_SLEEP    :
+                 if (mood == MOOD_ESCAPE || target->zone == zone)
+                     nextState = STATE_GROWL;
+-                else if (rand() < 32)
++                else if (random15() < 32)
+                     nextState = STATE_WALK;
+                 else
+                     break;
+@@ -613,7 +707,7 @@ struct Wolf : Enemy {
+                     nextState = STATE_NONE;
+                     return STATE_STALK;
+                 }
+-                if (rand() < 32) {
++                if (random15() < 32) {
+                     nextState = STATE_SLEEP;
+                     return STATE_STOP;
+                 }
+@@ -633,7 +727,7 @@ struct Wolf : Enemy {
+                     if (!targetInView || targetFromView || targetDist > WOLF_DIST_ATTACK)
+                         return STATE_RUN;
+                 }
+-                if (rand() < 384) {
++                if (random15() < 384) {
+                     nextState = STATE_HOWL;
+                     return STATE_GROWL;
+                 }
+@@ -883,7 +977,7 @@ struct Gorilla : Enemy {
+                     return STATE_STOP;
+                 }
+                 if (mood != MOOD_ESCAPE) {
+-                    int r = rand();
++                    int r = random15();
+                     if (r < 160)
+                         nextState = STATE_JUMP;
+                     else if (r < 320)
+@@ -1198,6 +1292,7 @@ struct Rat : Enemy {
+ #define CROCODILE_DIST_BITE   435.0f
+ #define CROCODILE_DIST_TURN   (1024 * 3)
+ #define CROCODILE_LIFT_SPEED  960.0f
++#define CROCODILE_FLOOR_CLEARANCE 128.0f
+ #define CROCODILE_DAMAGE      25
+ 
+ struct Crocodile : Enemy {
+@@ -1365,6 +1460,31 @@ struct Crocodile : Enemy {
+         return state;
+     }
+ 
++    void constrainSwimDepth(const vec3 &previousPos, int16 previousRoom) {
++        TR::Level::FloorInfo floor;
++        getFloorInfo(getRoomIndex(), pos, floor);
++        if (floor.boxIndex == TR::NO_BOX)
++            return;
++
++        if (previousPos.y > floor.floor && (pos.x != previousPos.x || pos.z != previousPos.z)) {
++            // Back away from a raised shelf until the body is high enough to clear it.
++            pos = previousPos;
++            roomIndex = previousRoom;
++            pos.y -= CROCODILE_LIFT_SPEED * Core::deltaTime;
++            getFloorInfo(getRoomIndex(), pos, floor);
++        } else {
++            const float space = max(0.0f, floor.floor - floor.ceiling - 256.0f);
++            if (pos.y <= floor.floor - min(CROCODILE_FLOOR_CLEARANCE, space))
++                return;
++        }
++
++        if (floor.boxIndex != TR::NO_BOX) {
++            const float space = max(0.0f, floor.floor - floor.ceiling - 256.0f);
++            pos.y = min(pos.y, floor.floor - min(CROCODILE_FLOOR_CLEARANCE, space));
++        }
++        updateRoom();
++    }
++
+     virtual void updatePosition() {
+         if (state == STATE_TURN)
+             angle.y += CROCODILE_TURN_FAST * Core::deltaTime;
+@@ -1377,6 +1497,8 @@ struct Crocodile : Enemy {
+             return;
+         }
+ 
++        const vec3 previousPos = pos;
++        const int16 previousRoom = roomIndex;
+         if (flying) {
+             lift(waypoint.y - pos.y, CROCODILE_LIFT_SPEED);
+             int16 rIndex = getRoomIndex();
+@@ -1389,6 +1511,8 @@ struct Crocodile : Enemy {
+         }
+ 
+         Enemy::updatePosition();
++        if (stand == STAND_UNDERWATER && flying)
++            constrainSwimDepth(previousPos, previousRoom);
+         setOverrides(state != STATE_DEATH, jointChest, jointHead);
+         lookAt(target);
+     }
+@@ -1436,6 +1560,7 @@ struct Bear : Enemy {
+     };
+ 
+     Bear(IGame *game, int entity) : Enemy(game, entity, 20, 341, 500.0f, 0.5f) {
++        ai         = AI_FIXED;
+         jointChest = 13;
+         jointHead  = 14;
+         hitSound   = TR::SND_HIT_BEAR;
+@@ -1662,6 +1787,7 @@ struct Rex : Enemy {
+     };
+ 
+     Rex(IGame *game, int entity) : Enemy(game, entity, 100, 341, 2000.0f, 1.0f) {
++        ai         = AI_FIXED;
+         jointChest = 10;
+         jointHead  = 12;    
+         nextState  = STATE_NONE;
+@@ -1698,7 +1824,7 @@ struct Rex : Enemy {
+                 return STATE_RUN;
+             case STATE_WALK :
+                 if (mask) target->hit(REX_DAMAGE_WALK, this);
+-                if (mood != MOOD_SLEEP && !walk)    return STATE_STOP;
++                if (mood != MOOD_SLEEP || !walk)    return STATE_STOP;
+                 if (targetInView && randf() < 0.015f) {
+                     nextState = STATE_BAWL;
+                     return STATE_STOP;
+@@ -1990,7 +2116,7 @@ struct Mutant : Enemy {
+                 if (mood == MOOD_ATTACK || mood == MOOD_ESCAPE)
+                     return STATE_STOP;
+                 if (mood == MOOD_SLEEP || (mood == MOOD_STALK && target->zone != zone)) {
+-                    if (rand() < 50)
++                    if (random15() < 50)
+                         return STATE_LOOKING;
+                 } else if (mood == MOOD_STALK && targetDist > MUTANT_DIST_STALK)
+                     return STATE_STOP;
+@@ -2014,12 +2140,12 @@ struct Mutant : Enemy {
+                     return STATE_STOP;
+                 switch (mood) {
+                     case MOOD_SLEEP :
+-                        if (rand() < 256)
++                        if (random15() < 256)
+                             return STATE_WALK;
+                         break;
+                     case MOOD_STALK :
+                         if (targetDist < MUTANT_DIST_STALK) {
+-                            if (target->zone == zone && rand() < 256)
++                            if (target->zone == zone && random15() < 256)
+                                 return STATE_WALK;
+                         } else
+                             return STATE_STOP;
+@@ -2339,7 +2465,7 @@ struct Centaur : Enemy {
+                     nextState = STATE_AIM;
+                     return STATE_STOP;
+                 }
+-                if (rand() < 96) {
++                if (random15() < 96) {
+                     nextState = STATE_IDLE;
+                     return STATE_STOP;
+                 }
+@@ -2696,37 +2822,250 @@ struct Larson : Human {
+ #define PIERRE_DAMAGE       25
+ 
+ struct Pierre : Human {
++    enum {
++        FLAG_RETIRED = 4, // Stored in the existing save flags.
++        HIDDEN_TICKS = 10,
++        BLOCKED_TICKS = 12,
++        ESCAPE_SAMPLES = 24
++    };
+ 
+-    Pierre(IGame *game, int entity) : Human(game, entity, 70) {
++    int hiddenTicks, blockedTicks;
++    int rejectedBox;
++    bool retreatTick, throughPortal, retreatStarted;
++
++    Pierre(IGame *game, int entity) : Human(game, entity, 70), hiddenTicks(0), blockedTicks(0),
++        rejectedBox(TR::NO_BOX), retreatTick(false), throughPortal(false), retreatStarted(false) {
+         animDeath = 12;
+     }
+ 
++    bool isRetired() const {
++        return (flags.unused & FLAG_RETIRED) != 0;
++    }
++
++    bool isRetreating() const {
++        return !flags.once && health > 0.0f && health <= PIERRE_MIN_HEALTH;
++    }
++
++    void clearRetreatPath() {
++        delete path;
++        path = NULL;
++        targetBox = TR::NO_BOX;
++        throughPortal = false;
++        blockedTicks = 0;
++    }
++
++    void retire() {
++        flags.unused |= FLAG_RETIRED;
++        flags.invisible = true;
++        clearRetreatPath();
++        if (flags.state == TR::Entity::asActive)
++            Enemy::deactivate();
++        getRoom().removeDynLight(entity);
++    }
++
++    virtual bool activate() {
++        if (isRetired() || flags.state == TR::Entity::asActive || health <= 0.0f)
++            return false;
++
++        Pierre *previous = NULL;
++        for (Controller *c = first; c; c = c->next) {
++            if (c == this || c->getEntity().type != TR::Entity::ENEMY_PIERRE)
++                continue;
++            Pierre *other = static_cast<Pierre*>(c);
++            if (other->isRetired() || other->health <= 0.0f || c->flags.state != TR::Entity::asActive)
++                continue;
++            if (!flags.once) {
++                retire();
++                return false;
++            }
++            if (!other->flags.once) {
++                previous = other;
++                break;
++            }
++        }
++
++        if (!Human::activate())
++            return false;
++        if (previous)
++            previous->retire();
++        return true;
++    }
++
++    virtual bool isCollider() {
++        return !isRetired() && Human::isCollider();
++    }
++
++    virtual void setSaveData(const SaveEntity &data) {
++        Human::setSaveData(data);
++        hiddenTicks = blockedTicks = 0;
++        rejectedBox = TR::NO_BOX;
++        retreatTick = throughPortal = retreatStarted = false;
++
++        const bool oldRetired = isRetreating() && flags.invisible && flags.state == TR::Entity::asNone;
++        if (isRetired() || oldRetired) {
++            flags.unused |= FLAG_RETIRED;
++            flags.invisible = true;
++            flags.state = TR::Entity::asNone;
++            clearRetreatPath();
++        } else if (isRetreating()) {
++            health = PIERRE_MIN_HEALTH;
++            mood = MOOD_ESCAPE;
++            clearRetreatPath();
++        }
++    }
++
++    virtual void hit(float damage, Controller *enemy = NULL, TR::HitType hitType = TR::HIT_DEFAULT) {
++        if (isRetired())
++            return;
++        if (!flags.once && health > 0.0f)
++            damage = min(damage, max(0.0f, health - PIERRE_MIN_HEALTH));
++        Human::hit(damage, enemy, hitType);
++    }
++
+     virtual void onDead() {
++        if (!flags.once)
++            return;
+         game->addEntity(TR::Entity::MAGNUMS,           getRoomIndex(), pos, 0);
+         game->addEntity(TR::Entity::SCION_PICKUP_DROP, getRoomIndex(), pos, 0);
+         game->addEntity(TR::Entity::KEY_ITEM_1,        getRoomIndex(), pos, 0);
+     }
+ 
+-    virtual int getStateGround() {
+-        if (!think(false))
++    void findRetreatPath() {
++        if (box == TR::NO_BOX || !target)
++            return;
++
++        const float currentDistance = vec2(pos.x - target->pos.x, pos.z - target->pos.z).length2();
++        float farthest = currentDistance;
++        int destination = TR::NO_BOX;
++
++        // Try one route per think. Sample farther boxes so escape does not fall back to Lara's box.
++        for (int i = 0; i < ESCAPE_SAMPLES; ++i) {
++            const int candidate = getRandomZoneBox();
++            if (candidate == box || candidate == rejectedBox || !checkBox(candidate))
++                continue;
++
++            const TR::Box &b = level->boxes[candidate];
++            const vec2 fromLara(float(b.minX + b.maxX) * 0.5f - target->pos.x,
++                                float(b.minZ + b.maxZ) * 0.5f - target->pos.z);
++            const float distance = fromLara.length2();
++            if (distance > farthest) {
++                farthest = distance;
++                destination = candidate;
++            }
++        }
++
++        if (destination == TR::NO_BOX) {
++            rejectedBox = TR::NO_BOX;
++            return;
++        }
++
++        targetBox = destination;
++        if (!findPath(stepHeight, dropHeight, getEntity().isBigEnemy())) {
++            rejectedBox = destination;
++            clearRetreatPath();
++        }
++    }
++
++    void aimRetreatPath() {
++        if (!path)
++            return;
++
++        if (path->index + 1 < path->count && box == path->boxes[path->index + 1]) {
++            ++path->index;
++            throughPortal = false;
++        }
++        if (box != path->boxes[path->index] || path->index + 1 == path->count) {
++            clearRetreatPath();
++            return;
++        }
++
++        const TR::Box &from = level->boxes[box];
++        const TR::Box &to = level->boxes[path->boxes[path->index + 1]];
++        const vec3 portal(float(max(from.minX, to.minX) + min(from.maxX, to.maxX)) * 0.5f,
++                          float(from.floor),
++                          float(max(from.minZ, to.minZ) + min(from.maxZ, to.maxZ)) * 0.5f);
++        const vec2 toPortal(pos.x - portal.x, pos.z - portal.z);
++
++        if (toPortal.length2() < 128.0f * 128.0f)
++            throughPortal = true;
++        waypoint = throughPortal ? vec3(float(to.minX + to.maxX) * 0.5f, float(to.floor),
++                                        float(to.minZ + to.maxZ) * 0.5f) : portal;
++    }
++
++    int retreatState() {
++        thinkTime += Core::deltaTime;
++        if (thinkTime < 1.0f / 30.0f)
+             return state;
++        thinkTime -= 1.0f / 30.0f;
++        retreatTick = true;
+ 
+-        if (!flags.once && health <= PIERRE_MIN_HEALTH) {
+-            health = PIERRE_MIN_HEALTH;
+-            timer += Core::deltaTime;
++        health = PIERRE_MIN_HEALTH;
++        if (!retreatStarted || doorNavRevision != level->doorNavRevision) {
++            clearRetreatPath();
++            rejectedBox = TR::NO_BOX;
++            doorNavRevision = level->doorNavRevision;
++            retreatStarted = true;
+         }
++        mood = MOOD_ESCAPE;
++        nextState = STATE_NONE;
++        fullChestRotation = false;
++        target = static_cast<Character*>(game->getLara(pos));
++        targetInView = false;
+ 
+-        if (timer > 0.0f && isVisible()) // time to run away!
+-            timer = 0.0f;
++        updateZone();
++        if (!path)
++            findRetreatPath();
++        aimRetreatPath();
+ 
+-        if (getRoom().flags.water)
+-            timer = 1.0f;
++        if (path && (state == STATE_STOP || state == STATE_RUN))
++            return STATE_RUN;
++        return STATE_STOP;
++    }
+ 
+-        if (timer > 0.4f) {
+-            flags.invisible = true;
+-            deactivate(true);
++    virtual void update() {
++        if (isRetired())
++            return;
++        const vec3 before = pos;
++        Human::update();
++        if (flags.state != TR::Entity::asActive)
++            return;
++
++        if (getRoom().flags.water) {
++            retire();
++            return;
++        }
++        if (!retreatTick)
++            return;
++        retreatTick = false;
++
++        if (isVisible())
++            hiddenTicks = 1;
++        else if (++hiddenTicks > HIDDEN_TICKS) {
++            retire();
++            return;
+         }
+ 
++        const vec2 movement(pos.x - before.x, pos.z - before.z);
++        if (path && state == STATE_RUN && movement.length2() < 1.0f) {
++            if (++blockedTicks >= BLOCKED_TICKS) {
++                rejectedBox = targetBox;
++                clearRetreatPath();
++            }
++        } else {
++            blockedTicks = 0;
++        }
++    }
++
++    virtual int getStateGround() {
++        if (isRetreating())
++            return retreatState();
++        if (retreatStarted) {
++            clearRetreatPath();
++            retreatStarted = false;
++            hiddenTicks = 0;
++        }
++        if (!think(false))
++            return state;
+         fullChestRotation = state == STATE_FIRE || state == STATE_AIM;
+ 
+         if (nextState == state)
+@@ -2846,13 +3185,13 @@ struct SkaterBoy : Human {
+                 return STATE_MOVE;
+             case STATE_MOVE :
+                 flags.unused = 0;
+-                if (rand() < 512)
++                if (random15() < 512)
+                     return STATE_STEP;
+                 if (targetIsVisible(HUMAN_DIST_SHOT))
+                     return (mood != MOOD_ESCAPE && targetDist > SKATERBOY_DIST_MIN && targetDist < SKATERBOY_DIST_MAX) ? STATE_STOP : STATE_MOVE_FIRE;
+                 break;
+             case STATE_STEP :
+-                if (rand() < 1024)
++                if (random15() < 1024)
+                     return STATE_MOVE;
+                 break;
+             case STATE_STAND_FIRE :
+@@ -3088,7 +3427,7 @@ struct Natla : Human {
+         timer += Core::deltaTime;
+         bool canShot = target && target->health > 0.0f && targetIsVisible(HUMAN_DIST_SHOT);
+ 
+-        if (canShot && state == STATE_FLY && flying && rand() < 256)
++        if (canShot && state == STATE_FLY && flying && random15() < 256)
+             flags.unused &= ~FLAG_FLY;
+         else if (!canShot)
+             flags.unused |= FLAG_FLY;
+@@ -3308,7 +3647,7 @@ struct Tiger : Enemy {
+                 if (mood == MOOD_ESCAPE)
+                     return STATE_RUN;
+                 if (mood == MOOD_SLEEP) {
+-                    int r = rand();
++                    int r = random15();
+                     if (r < TIGER_ROAR) return STATE_ROAR;
+                     if (r < TIGER_WALK) return STATE_WALK;
+                     return state;
+@@ -3319,13 +3658,13 @@ struct Tiger : Enemy {
+                     return STATE_ATTACK_3;
+                 if (nextState != STATE_NONE)
+                     return nextState;
+-                if (mood != MOOD_ATTACK && rand() < TIGER_ROAR)
++                if (mood != MOOD_ATTACK && random15() < TIGER_ROAR)
+                     return STATE_ROAR;
+                 return STATE_RUN;
+             case STATE_WALK     : 
+                 if (mood == MOOD_ATTACK || mood == MOOD_ESCAPE)
+                     return STATE_RUN;
+-                if (rand() < TIGER_ROAR) {
++                if (random15() < TIGER_ROAR) {
+                     nextState = STATE_ROAR;
+                     return STATE_STOP;
+                 }
+@@ -3344,7 +3683,7 @@ struct Tiger : Enemy {
+                     else
+                         return STATE_ATTACK_2;
+                 }
+-                if (mood != MOOD_ATTACK && rand() < TIGER_ROAR) {
++                if (mood != MOOD_ATTACK && random15() < TIGER_ROAR) {
+                     nextState = STATE_ROAR;
+                     return STATE_STOP;
+                 }
+@@ -3483,7 +3822,7 @@ struct Winston : Enemy {
+             flags.unused &= ~2;
+         }
+ 
+-        if (rand() < 0x100) {
++        if (random15() < 0x100) {
+             game->playSound(TR::SND_WINSTON_TRAY, pos, Sound::PAN);
+         }
+ 
+diff --git a/src/format.h b/src/format.h
+index eee44d9651ceaed89163413090c5aa7d02aa0b7f..e625f9c38f73b5aea9a7f4164e077ac7092b20b2 100644
+--- a/src/format.h
++++ b/src/format.h
+@@ -2974,6 +2974,11 @@ namespace TR {
+ 
+         int32           boxesCount;
+         Box             *boxes;
++        uint32          doorNavRevision;
++        struct DoorNavBlock {
++            uint16 users;
++            bool authoredBlocked;
++        } *doorNavBlocks;
+         int32           overlapsCount;
+         Overlap         *overlaps;
+         Zone            zones[2];   // default and alternative
+@@ -3296,6 +3301,7 @@ namespace TR {
+             delete[] cameras;
+             delete[] flybyCameras;
+             delete[] soundSources;
++            delete[] doorNavBlocks;
+             delete[] boxes;
+             delete[] overlaps;
+             for (int i = 0; i < 2; i++) {
+@@ -6616,7 +6622,31 @@ namespace TR {
+             return 0;
+         }
+ 
++        void setDoorNavBlock(uint16 boxIndex, bool closed) {
++            if (boxIndex == NO_BOX)
++                return;
++            if (!doorNavBlocks)
++                doorNavBlocks = new DoorNavBlock[boxesCount]();
++
++            DoorNavBlock &entry = doorNavBlocks[boxIndex];
++            Box &box = boxes[boxIndex];
++            if (closed) {
++                if (!entry.users++)
++                    entry.authoredBlocked = box.overlap.block;
++            } else {
++                ASSERT(entry.users > 0);
++                --entry.users;
++            }
++
++            const bool blocked = entry.users || entry.authoredBlocked;
++            if (box.overlap.block != blocked) {
++                box.overlap.block = blocked;
++                ++doorNavRevision;
++            }
++        }
++
+         void flipMap() {
++            ++doorNavRevision;
+             for (int i = 0; i < roomsCount; i++)
+                 if (rooms[i].alternateRoom > -1) {
+                     Room &src = rooms[i];
+diff --git a/src/objects.h b/src/objects.h
+index bab77053971388711fe4c714bd8decc0cd11106d..ca8624e0cf4747aade34e8920273a6adc0c5527d 100644
+--- a/src/objects.h
++++ b/src/objects.h
+@@ -677,84 +677,102 @@ struct Door : Controller {
+ 
+     struct BlockInfo {
+         int              roomIndex[2];
+-        int              sectorIndex[2];
+-        TR::Room::Sector sectors[2];
++        TR::Room::Sector *sectors[2];
++        TR::Room::Sector original[2];
++        uint16           navBox[2];
+ 
+         BlockInfo() {}
+         BlockInfo(TR::Level *level, int room, int nx, int nz, int x, int z, bool flip) {
+-        // front
+             roomIndex[0] = room;
+             roomIndex[1] = TR::NO_ROOM;
+-
+-            if (roomIndex[0] == TR::NO_ROOM)
++            sectors[0] = sectors[1] = NULL;
++            navBox[0] = navBox[1] = TR::NO_BOX;
++            if (room == TR::NO_ROOM)
+                 return;
+-            if (flip && level->rooms[roomIndex[0]].alternateRoom != -1)
+-                roomIndex[0] = level->rooms[roomIndex[0]].alternateRoom;
+-
+-            sectors[0] = level->getSector(roomIndex[0], x, z, sectorIndex[0]);
+ 
+-        // behind
+-            roomIndex[1] = level->getNextRoom(&sectors[0]);
++            if (flip && level->rooms[room].alternateRoom != -1)
++                roomIndex[0] = level->rooms[room].alternateRoom;
++            capture(level, 0, x, z);
+ 
++            roomIndex[1] = level->getNextRoom(&original[0]);
+             if (roomIndex[1] == TR::NO_ROOM)
+                 return;
+             if (flip && level->rooms[roomIndex[1]].alternateRoom != -1)
+                 roomIndex[1] = level->rooms[roomIndex[1]].alternateRoom;
+-
+-            sectors[1] = level->getSector(roomIndex[1], nx, nz, sectorIndex[1]);
++            capture(level, 1, nx, nz);
++        }
++
++        void capture(TR::Level *level, int side, int x, int z) {
++            int index;
++            sectors[side] = &level->getSector(roomIndex[side], x, z, index);
++            original[side] = *sectors[side];
++            uint16 box = original[side].boxIndex;
++            if (level->version & TR::VER_TR1) {
++                // The door can close over a portal shell with no navigation box.
++                // The walkable box is at the same point on the far side.
++                const int other = level->getNextRoom(&original[side]);
++                if (other != TR::NO_ROOM) {
++                    const TR::Room &room = level->rooms[other];
++                    const int dx = x - room.info.x;
++                    const int dz = z - room.info.z;
++                    if (dx >= 0 && dx < room.xSectors * 1024 && dz >= 0 && dz < room.zSectors * 1024)
++                        box = level->getSector(other, x, z, index).boxIndex;
++                    else
++                        box = TR::NO_BOX;
++                }
++            }
++            if (box < level->boxesCount && level->boxes[box].overlap.blockable)
++                navBox[side] = box;
+         }
+ 
+-        void set(TR::Level *level) {
+-            for (int i = 0; i < 2; i++)
+-                if (roomIndex[i] != TR::NO_ROOM) {
+-                    TR::Room::Sector &s = level->rooms[roomIndex[i]].sectors[sectorIndex[i]];
++        void update(TR::Level *level, bool closed) {
++            for (int i = 0; i < 2; i++) {
++                if (!sectors[i])
++                    continue;
++
++                // Sector storage follows its room through a flipmap swap.
++                TR::Room::Sector &s = *sectors[i];
++                if (closed) {
+                     s.floorIndex = 0;
+                     s.boxIndex   = TR::NO_BOX;
+                     s.roomBelow  = TR::NO_ROOM;
+                     s.floor      = TR::NO_FLOOR;
+                     s.roomAbove  = TR::NO_ROOM;
+                     s.ceiling    = TR::NO_FLOOR;
+-
+-                    if (sectors[i].boxIndex != TR::NO_BOX) {
+-                        ASSERT(sectors[i].boxIndex < level->boxesCount);
+-                        TR::Box &box = level->boxes[sectors[i].boxIndex];
+-                        if (box.overlap.blockable)
+-                            box.overlap.block = true;
+-                    }
+-                }
+-        }
+-
+-        void reset(TR::Level *level) {
+-            for (int i = 0; i < 2; i++)
+-                if (roomIndex[i] != TR::NO_ROOM) {
+-                    level->rooms[roomIndex[i]].sectors[sectorIndex[i]] = sectors[i];
+-                    if (sectors[i].boxIndex != TR::NO_BOX) {
+-                        TR::Box &box = level->boxes[sectors[i].boxIndex];
+-                        if (box.overlap.blockable)
+-                            box.overlap.block = false;
+-                    }
++                } else {
++                    s = original[i];
+                 }
++                level->setDoorNavBlock(navBox[i], closed);
++            }
+         }
+-
+     } block[2];
+ 
+-    Door(IGame *game, int entity) : Controller(game, entity) {
++    bool closed;
++
++    Door(IGame *game, int entity) : Controller(game, entity), closed(false) {
+         vec3 p = pos - getDir() * 1024.0f;
+         block[0] = BlockInfo(level, getRoomIndex(), int(pos.x), int(pos.z), int(p.x), int(p.z), false);
+         block[1] = BlockInfo(level, getRoomIndex(), int(pos.x), int(pos.z), int(p.x), int(p.z), true);
+         updateBlock(false);
+     }
+ 
++    ~Door() {
++        updateBlock(true);
++    }
++
+     void updateBlock(bool open) {
+-        if (open) {
+-            block[0].reset(level);
+-            block[1].reset(level);
+-        } else {
+-            block[0].set(level);
+-            block[1].set(level);
+-        }
++        if (closed == !open)
++            return;
++        closed = !open;
++        block[0].update(level, closed);
++        block[1].update(level, closed);
+     }
+-    
++
++    virtual void setSaveData(const SaveEntity &data) {
++        Controller::setSaveData(data);
++        updateBlock(state != STATE_CLOSE);
++    }
++
+     virtual void update() {
+         updateAnimation(true);
+         int targetState = isActive() ? STATE_OPEN : STATE_CLOSE;

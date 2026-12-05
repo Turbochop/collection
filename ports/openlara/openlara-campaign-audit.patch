@@ -1,0 +1,1402 @@
+diff --git a/src/ffp-door-lighting.h b/src/ffp-door-lighting.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb7676d4fa97b7f126f5ddb6703aef56ac56206c
+--- /dev/null
++++ b/src/ffp-door-lighting.h
+@@ -0,0 +1,213 @@
++#ifndef H_FFP_DOOR_LIGHTING
++#define H_FFP_DOOR_LIGHTING
++
++#if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++#include <map>
++#include <vector>
++
++namespace FFPDoorLighting {
++    struct Face {
++        Vertex corners[4];
++        vec3 normal;
++        int firstVertex;
++        std::vector<vec4> weights;
++
++        static int subdivisions(const vec3 &edge) {
++            return clamp(int(ceilf(edge.length() / 256.0f)), 1, 16);
++        }
++
++        static short4 interpolate(const short4 &a, const short4 &b, const short4 &c, const short4 &d, const vec4 &w) {
++            return short4(int16(roundf(a.x * w.x + b.x * w.y + c.x * w.z + d.x * w.w)),
++                          int16(roundf(a.y * w.x + b.y * w.y + c.y * w.z + d.y * w.w)),
++                          int16(roundf(a.z * w.x + b.z * w.y + c.z * w.z + d.z * w.w)), a.w);
++        }
++
++        void appendSample(std::vector<Vertex> &vertices, const vec4 &w) {
++            Vertex vertex = corners[0];
++            vertex.coord = interpolate(corners[0].coord, corners[1].coord, corners[2].coord, corners[3].coord, w);
++            vertex.texCoord = interpolate(corners[0].texCoord, corners[1].texCoord,
++                                          corners[2].texCoord, corners[3].texCoord, w);
++            vertices.push_back(vertex);
++            weights.push_back(w);
++        }
++
++        void append(std::vector<Vertex> &vertices, std::vector<Index> &indices, bool quad) {
++            const vec3 a = corners[0].coord;
++            const vec3 b = corners[1].coord;
++            const vec3 c = corners[2].coord;
++            const vec3 d = corners[3].coord;
++            normal = (c - a).cross(b - a).normal();
++            firstVertex = int(vertices.size());
++
++            if (!quad) {
++                const int steps = max(subdivisions(b - a), max(subdivisions(c - b), subdivisions(a - c)));
++                int row = firstVertex;
++                for (int y = 0; y <= steps; ++y) {
++                    const int width = steps - y + 1;
++                    for (int x = 0; x < width; ++x) {
++                        appendSample(vertices, vec4(float(steps - x - y) / steps, float(x) / steps,
++                                                    float(y) / steps, 0.0f));
++                        if (x + 1 < width) {
++                            const Index top = Index(row + x);
++                            const Index bottom = Index(top + width);
++                            const Index first[] = { top, Index(top + 1), bottom };
++                            indices.insert(indices.end(), first, first + COUNT(first));
++                            if (x + 2 < width) {
++                                const Index second[] = { Index(top + 1), Index(bottom + 1), bottom };
++                                indices.insert(indices.end(), second, second + COUNT(second));
++                            }
++                        }
++                    }
++                    row += width;
++                }
++                return;
++            }
++
++            // Sample the long edge of the rim as well as both broad faces. The
++            // regular quad can keep its original texture mapping on this grid.
++            const int columns = subdivisions(b - a);
++            const int rows = subdivisions(d - a);
++            for (int y = 0; y <= rows; ++y) {
++                for (int x = 0; x <= columns; ++x) {
++                    const float u = float(x) / columns, v = float(y) / rows;
++                    appendSample(vertices, vec4(1.0f - max(u, v), max(u - v, 0.0f),
++                                                min(u, v), max(v - u, 0.0f)));
++                    if (x < columns && y < rows) {
++                        const Index lt = Index(firstVertex + y * (columns + 1) + x);
++                        const Index lb = Index(lt + columns + 1);
++                        const Index cell[] = { lt, Index(lt + 1), Index(lb + 1), lt, Index(lb + 1), lb };
++                        indices.insert(indices.end(), cell, cell + COUNT(cell));
++                    }
++                }
++            }
++        }
++    };
++
++    struct Range {
++        std::vector<Face> faces;
++        std::vector<Vertex> vertices;
++        std::vector<Index> indices;
++        bool checked = false, valid = false;
++
++        void appendFace(const Vertex *base, Index a, Index b, Index c, Index d, bool quad) {
++            faces.emplace_back();
++            Face &face = faces.back();
++            face.corners[0] = base[a];
++            face.corners[1] = base[b];
++            face.corners[2] = base[c];
++            face.corners[3] = base[d];
++            face.append(vertices, indices, quad);
++        }
++
++        void prepare(const GAPI::Mesh &mesh, const MeshRange &range) {
++            checked = true;
++            if (!mesh.iBuffer || !mesh.vBuffer || range.iCount <= 0 || range.iCount % 3)
++                return;
++            const Index *source = mesh.iBuffer + range.iStart;
++            const Vertex *base = mesh.vBuffer + range.vStart;
++            for (int i = 0; i < range.iCount;) {
++                const Index *face = source + i;
++                if (i + 5 < range.iCount && face[0] == face[3] && face[2] == face[4]) {
++                    const vec3 a = base[face[0]].coord, b = base[face[1]].coord;
++                    const vec3 c = base[face[2]].coord, d = base[face[5]].coord;
++                    if ((a + c - b - d).length2() == 0.0f) {
++                        appendFace(base, face[0], face[1], face[2], face[5], true);
++                    } else {
++                        appendFace(base, face[0], face[1], face[2], face[2], false);
++                        appendFace(base, face[3], face[4], face[5], face[5], false);
++                    }
++                    i += 6;
++                } else {
++                    appendFace(base, face[0], face[1], face[2], face[2], false);
++                    i += 3;
++                }
++            }
++            valid = true;
++        }
++
++        static vec3 authoredColor(const Vertex &v, int instanceShade, bool baked, float ambient) {
++            const ubyte4 base = baked ? FFPModelLighting::Cache::color(
++                v, FFPModelLighting::Cache::shade(v, instanceShade, true), NULL) : v.light;
++            vec3 color = vec3(base.x, base.y, base.z) * (baked ? 1.0f : ambient);
++            const vec4 &source = Core::lightColor[0];
++            if (source.w != 1.0f) {
++                const vec3 world = Core::mModel * vec3(v.coord.x, v.coord.y, v.coord.z);
++                const vec3 raw = vec3(v.normal.x, v.normal.y, v.normal.z) * (1.0f / 32767.0f);
++                const vec4 worldNormal = Core::mModel * vec4(raw, 0.0f);
++                const vec3 normal(worldNormal.x, worldNormal.y, worldNormal.z);
++                const vec4 &pos = Core::lightPos[0];
++                const vec3 direction = vec3(pos.x, pos.y, pos.z) - world;
++                const float weight = FFPWorldLighting::pointWeight(direction, normal, source.w, false);
++                const ubyte4 &albedo = baked ? v.color : v.light;
++                color += vec3(albedo.x, albedo.y, albedo.z) * vec3(source.x, source.y, source.z) * weight;
++            }
++            return color;
++        }
++
++        static float applyMuzzle(float base, float flash, float albedo) {
++            // Roll the flash into the remaining highlight range. A close shot
++            // can lift a dark panel without flattening its lighter detail.
++            const float strength = flash * 0.5f;
++            return base + max(albedo - base, 0.0f) * strength / (1.0f + strength);
++        }
++
++        bool light(uint32 sources, const TR::Room::DynLight *portalLight, int instanceShade, bool baked,
++                   float ambient, const vec3 *tint) {
++            TR::Room::DynLight localSources[MAX_LIGHTS];
++            int sourceCount = 0;
++            for (int slot = 1; slot < MAX_LIGHTS; ++slot) {
++                const uint32 bit = 1u << slot;
++                if (sources & bit) {
++                    const bool muzzle = (Core::muzzleLightMask & bit) != 0;
++                    localSources[sourceCount++] = { 0, Core::lightPos[slot], Core::lightColor[slot], muzzle };
++                }
++            }
++            if (portalLight)
++                localSources[sourceCount++] = *portalLight;
++
++            bool changed = false;
++            const vec3 eye(Core::viewPos.x, Core::viewPos.y, Core::viewPos.z);
++            for (const Face &face : faces) {
++                const vec4 worldNormal = Core::mModel * vec4(face.normal, 0.0f);
++                const vec3 normal(worldNormal.x, worldNormal.y, worldNormal.z);
++                const short4 &corner = face.corners[0].coord;
++                const vec3 point = Core::mModel * vec3(corner.x, corner.y, corner.z);
++                if ((eye - point).dot(normal) < -0.25f)
++                    continue;
++
++                vec3 base[4];
++                for (int i = 0; i < COUNT(base); ++i)
++                    base[i] = authoredColor(face.corners[i], instanceShade, baked, ambient);
++                const ubyte4 &color = baked ? face.corners[0].color : face.corners[0].light;
++                const vec3 albedo(color.x, color.y, color.z);
++                for (size_t i = 0; i < face.weights.size(); ++i) {
++                    Vertex &v = vertices[face.firstVertex + i];
++                    const vec3 world = Core::mModel * vec3(v.coord.x, v.coord.y, v.coord.z);
++                    vec3 ordinary(0.0f), flash(0.0f);
++                    for (int j = 0; j < sourceCount; ++j) {
++                        const TR::Room::DynLight &source = localSources[j];
++                        const vec3 direction = vec3(source.pos.x, source.pos.y, source.pos.z) - world;
++                        vec3 &local = source.muzzle ? flash : ordinary;
++                        const float weight = FFPWorldLighting::pointWeight(direction, normal, source.color.w, source.muzzle);
++                        local += vec3(source.color.x, source.color.y, source.color.z) * weight;
++                    }
++                    changed |= ordinary.length2() > 0.0f || flash.length2() > 0.0f;
++
++                    const vec4 &w = face.weights[i];
++                    vec3 lit = base[0] * w.x + base[1] * w.y + base[2] * w.z + base[3] * w.w + albedo * ordinary;
++                    lit = vec3(applyMuzzle(lit.x, flash.x, albedo.x), applyMuzzle(lit.y, flash.y, albedo.y),
++                               applyMuzzle(lit.z, flash.z, albedo.z));
++                    if (tint)
++                        lit *= *tint;
++                    v.light = ubyte4(uint8(clamp(lit.x, 0.0f, 255.0f) + 0.5f),
++                                     uint8(clamp(lit.y, 0.0f, 255.0f) + 0.5f),
++                                     uint8(clamp(lit.z, 0.0f, 255.0f) + 0.5f), face.corners[0].light.w);
++                }
++            }
++            return changed;
++        }
++    };
++}
++#endif
++
++#endif
+diff --git a/src/ffp_model_lighting.h b/src/ffp_model_lighting.h
+index f1fdc11bc39c938e8280796249396c3d6ef2d05f..4eb5311297b62523f513fb46dd350c74082b4b1c 100644
+--- a/src/ffp_model_lighting.h
++++ b/src/ffp_model_lighting.h
+@@ -90,17 +90,20 @@ namespace FFPModelLighting {
+                                    const vec3 *tint, uint32 lights, uint32 muzzleLights) {
+             const vec3 world = Core::mModel * vec3(vertex.coord.x, vertex.coord.y, vertex.coord.z);
+             const vec3 rawNormal = vec3(vertex.normal.x, vertex.normal.y, vertex.normal.z) * (1.0f / 32767.0f);
+-            const vec3 normal = (Core::mModel * vec4(rawNormal, 0.0f)).xyz();
+-            const vec3 muzzleNormal = faceNormal && faceNormal->length2() > 0.0f
+-                ? (Core::mModel * vec4(*faceNormal, 0.0f)).xyz() : normal;
++            const vec4 worldNormal = Core::mModel * vec4(rawNormal, 0.0f);
++            const vec3 normal(worldNormal.x, worldNormal.y, worldNormal.z);
++            const vec4 worldFaceNormal = faceNormal && faceNormal->length2() > 0.0f
++                ? Core::mModel * vec4(*faceNormal, 0.0f) : worldNormal;
++            const vec3 muzzleNormal(worldFaceNormal.x, worldFaceNormal.y, worldFaceNormal.z);
+             vec3 light(0.0f);
+             for (int slot = 0; slot < MAX_LIGHTS; ++slot) {
+                 const uint32 bit = 1u << slot;
+                 if (lights & bit) {
+                     const vec4 &source = Core::lightColor[slot];
+-                    const vec3 direction = Core::lightPos[slot].xyz() - world;
++                    const vec4 &sourcePosition = Core::lightPos[slot];
++                    const vec3 direction = vec3(sourcePosition.x, sourcePosition.y, sourcePosition.z) - world;
+                     const bool muzzle = (muzzleLights & bit) != 0;
+-                    light += source.xyz() * FFPWorldLighting::pointWeight(direction, muzzle ? muzzleNormal : normal,
++                    light += vec3(source.x, source.y, source.z) * FFPWorldLighting::pointWeight(direction, muzzle ? muzzleNormal : normal,
+                                                                          source.w, muzzle);
+                 }
+             }
+@@ -113,27 +116,28 @@ namespace FFPModelLighting {
+                           uint8(clamp(rgb.z, 0.0f, 255.0f) + 0.5f), vertex.light.w);
+         }
+ 
+-        bool draw(GAPI::Mesh &mesh, const MeshRange &range, int instanceShade, bool pickup, const vec3 *tint) {
++        bool draw(GAPI::Mesh &mesh, const MeshRange &range, int instanceShade, bool pickup,
++                  const vec3 *tint, uint32 suppressLights = 0) {
+             if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
+                 return false;
+ 
+-            const uint32 lights = pointLights();
++            const uint32 lights = pointLights() & ~suppressLights;
+             Range &packed = ranges[range.iStart];
+             if (!packed.checked)
+                 packed.prepare(mesh, range);
+-            if (!packed.allBaked && (!pickup || lights))
++            const uint32 muzzleLights = lights & Core::muzzleLightMask;
++            if (!packed.allBaked && (!pickup || (lights & ~muzzleLights)))
+                 return false;
+ 
+             const Vertex *vertices = mesh.vBuffer + packed.meshRange.vStart;
+             if (lights) {
+-                const uint32 muzzleLights = lights & Core::muzzleLightMask;
+-                if (muzzleLights && packed.faceNormals.empty())
++                if (muzzleLights && packed.allBaked && packed.faceNormals.empty())
+                     packed.prepareFaceNormals(vertices);
+-                const vec3 *faceNormals = muzzleLights ? packed.faceNormals.data() : NULL;
++                const vec3 *faceNormals = muzzleLights && packed.allBaked ? packed.faceNormals.data() : NULL;
+                 dynamicColors.resize(packed.vertexCount);
+                 for (int i = 0; i < packed.vertexCount; ++i)
+                     dynamicColors[i] = dynamicColor(vertices[i], faceNormals ? faceNormals + i : NULL,
+-                                                    shade(vertices[i], instanceShade, true), tint, lights, muzzleLights);
++                                                    shade(vertices[i], instanceShade, packed.allBaked), tint, lights, muzzleLights);
+ 
+                 glPushAttrib(GL_LIGHTING_BIT);
+                 glDisable(GL_LIGHTING);
+@@ -155,6 +159,102 @@ namespace FFPModelLighting {
+             return true;
+         }
+     };
++
++    struct OrdinaryCache {
++        struct Bounds {
++            int first = -1;
++            int last;
++            Box box;
++
++            void prepare(const GAPI::Mesh &mesh, const MeshRange &range) {
++                FFPWorldLighting::referencedVertices(mesh, range, first, last);
++                const Vertex *vertices = mesh.vBuffer + range.vStart;
++                box = Box(vertices[first].coord, vertices[first].coord);
++                for (int i = first + 1; i <= last; ++i)
++                    box += vertices[i].coord;
++            }
++        };
++
++        std::map<int, Bounds> bounds;
++        Array<ubyte4> colors{0};
++
++        bool draw(GAPI::Mesh &mesh, const MeshRange &range, uint32 muzzleLights, uint32 ordinaryLights,
++                  bool ambientOnly, const vec3 *waterTint, TR::Level &level, int16 waterRoom) {
++            if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
++                return false;
++
++            Bounds &receiver = bounds[range.iStart];
++            if (receiver.first < 0)
++                receiver.prepare(mesh, range);
++
++            // Compute point directions in the rigid joint's local space. Test its
++            // bounds first so an out-of-range mesh keeps the original GL draw.
++            const mat4 inverseModel = Core::mModel.inverseOrtho();
++            vec3 positions[MAX_LIGHTS];
++            uint32 nearbyMuzzle = 0;
++            for (int slot = 0; slot < MAX_LIGHTS; ++slot) {
++                const uint32 bit = 1u << slot;
++                if (!(muzzleLights & bit))
++                    continue;
++                const vec4 &position = Core::lightPos[slot];
++                const vec3 local = inverseModel * vec3(position.x, position.y, position.z);
++                const Box &box = receiver.box;
++                const vec3 closest(clamp(local.x, box.min.x, box.max.x), clamp(local.y, box.min.y, box.max.y),
++                                   clamp(local.z, box.min.z, box.max.z));
++                const float invRadius = Core::lightColor[slot].w;
++                if ((local - closest).length2() * invRadius * invRadius < 1.0f) {
++                    nearbyMuzzle |= bit;
++                    positions[slot] = local;
++                }
++            }
++            if (!nearbyMuzzle)
++                return false;
++
++            for (int slot = 0; slot < MAX_LIGHTS; ++slot) {
++                if (!(ordinaryLights & (1u << slot)))
++                    continue;
++                const vec4 &position = Core::lightPos[slot];
++                positions[slot] = inverseModel * vec3(position.x, position.y, position.z);
++            }
++
++            const Vertex *vertices = mesh.vBuffer + range.vStart;
++            colors.resize(receiver.last + 1);
++            const float ambient = ordinaryLights || ambientOnly ? clamp(Core::active.material.y, 0.0f, 1.0f) : 1.0f;
++            bool receivesMuzzle = false;
++            const uint32 lights = nearbyMuzzle | ordinaryLights;
++            for (int i = receiver.first; i <= receiver.last; ++i) {
++                const Vertex &vertex = vertices[i];
++                const vec3 position = vertex.coord;
++                const vec3 normal = vec3(vertex.normal.x, vertex.normal.y, vertex.normal.z) * (1.0f / 32767.0f);
++                vec3 gain(ambient);
++                for (int slot = 0; slot < MAX_LIGHTS; ++slot) {
++                    const uint32 bit = 1u << slot;
++                    if (!(lights & bit))
++                        continue;
++                    const bool muzzle = (nearbyMuzzle & bit) != 0;
++                    const vec4 &source = Core::lightColor[slot];
++                    const float weight = FFPWorldLighting::pointWeight(positions[slot] - position, normal, source.w, muzzle);
++                    receivesMuzzle |= muzzle && weight > 0.0f;
++                    gain += vec3(source.x, source.y, source.z) * weight;
++                }
++                ubyte4 base = vertex.light;
++                if (waterTint && (waterRoom == TR::NO_ROOM ||
++                                  FFPWorldLighting::modelVertexUnderwater(level, waterRoom, Core::mModel * position)))
++                    base = FFPWorldLighting::tintColor(base, *waterTint);
++                colors[i] = ubyte4(uint8(clamp(base.x * gain.x, 0.0f, 255.0f) + 0.5f),
++                                   uint8(clamp(base.y * gain.y, 0.0f, 255.0f) + 0.5f),
++                                   uint8(clamp(base.z * gain.z, 0.0f, 255.0f) + 0.5f), base.w);
++            }
++            if (!receivesMuzzle)
++                return false;
++
++            glPushAttrib(GL_LIGHTING_BIT);
++            glDisable(GL_LIGHTING);
++            FFPWorldLighting::drawColors(mesh, range, colors.items);
++            glPopAttrib();
++            return true;
++        }
++    };
+ }
+ #endif
+ #endif
+diff --git a/src/format.h b/src/format.h
+index bd9639e710bbbf24974c6908434b0500738a686e..eee44d9651ceaed89163413090c5aa7d02aa0b7f 100644
+--- a/src/format.h
++++ b/src/format.h
+@@ -1435,7 +1435,10 @@ namespace TR {
+             ASSAULT_FINISH ,
+             FOOTPRINT      ,
+         // specific
+-            TR1_FLICKER    = 16,
++            TR1_RAISE_BLOCK = 7,
++            TR1_DROP_SAND   = 9,
++            TR1_CHAIN_BLOCK = 15,
++            TR1_FLICKER     = 16,
+         };
+     };
+ 
+@@ -1494,6 +1497,8 @@ namespace TR {
+         SND_INV_PAGE        = 115,
+         SND_HEALTH          = 116,
+         
++        SND_RAISE_BLOCK     = 117,
++        SND_SAND            = 118,
+         SND_STAIRS2SLOPE    = 119,
+ 
+         SND_NATLA_SHOT      = 123,
+@@ -1507,8 +1512,10 @@ namespace TR {
+         SND_FLAME           = 150,
+         SND_DART            = 151,
+         
++        SND_TRAPDOOR_OPEN   = 161,
+         SND_TNT             = 170,
+         SND_MUTANT_DEATH    = 171,
++        SND_CHAIN_BLOCK     = 172,
+         SND_SECRET          = 173,
+ 
+         SND_HELICOPTER      = 297,
+diff --git a/src/level.h b/src/level.h
+index 1fb8ffb3fd4a80379c7eaaa488cf1f101f49c269..535db7c78fc0a6f08245bcef98b6962776aa80ae 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -73,6 +73,7 @@ struct Level : IGame {
+     TR::Effect::Type effect;
+     float      effectTimer;
+     int        effectIdx;
++    vec3       effectSoundPosition;
+     float      cutsceneWaitTimer;
+     float      animTexTimer;
+     float      statsTimeDelta;
+@@ -609,7 +610,8 @@ struct Level : IGame {
+         Core::active.shader->setParam(uParam, Core::params);
+ 
+     #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+-        const uint32 muzzleMask = type == Shader::ROOM && Core::pass == Core::passCompose && !Core::support.VBO
++        const bool cpuMuzzle = type == Shader::ROOM || (type == Shader::ENTITY && mesh->finiteModelMuzzle);
++        const uint32 muzzleMask = cpuMuzzle && Core::pass == Core::passCompose && !Core::support.VBO
+             ? Core::muzzleLightMask : 0;
+         Core::updateLights(muzzleMask);
+     #else
+@@ -871,6 +873,10 @@ struct Level : IGame {
+     }
+     
+     virtual void setEffect(Controller *controller, TR::Effect::Type effect) {
++        if (level.version == TR::VER_TR1_PC &&
++            this->effect == TR::Effect::TR1_DROP_SAND && effect != this->effect)
++            Sound::stop(TR::SND_SAND, &effectSoundPosition);
++
+         this->effect      = effect;
+         this->effectTimer = 0.0f;
+         this->effectIdx   = 0;
+@@ -2010,6 +2016,7 @@ struct Level : IGame {
+             atlasGlyphs  = new Texture(tiles, pages);
+         #ifdef OPENLARA_FFP_WORLD_MIPS
+             atlasRooms->initLaraHairGuard(tiles, pages, level);
++            atlasRooms->initModelTextureGuards(tiles, level);
+         #endif
+             atlasRooms->setFilterQuality(Core::settings.detail.filter);
+         #ifdef OPENLARA_FFP_WORLD_MIPS
+@@ -2261,24 +2268,78 @@ struct Level : IGame {
+     }
+ 
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+-    // A later opaque draw of identical geometry resolves any equal-depth overlap
+-    // in its full scissor. Earlier copies fully covered by it cannot survive.
++    // The cover entries are clipped edge coordinates, sorted by bottom edge.
++    // Their active set is constant within each strip between successive x edges.
++    bool coversOpaqueScissor(const short4 &rect, short4 *cover, int count) {
++        for (int i = 1; i < count; ++i) {
++            const short4 item = cover[i];
++            int pos = i;
++            while (pos > 0 && item.y < cover[pos - 1].y) {
++                cover[pos] = cover[pos - 1];
++                --pos;
++            }
++            cover[pos] = item;
++        }
++
++        const int right = rect.x + rect.z;
++        const int top = rect.y + rect.w;
++        for (int x = rect.x; x < right;) {
++            int nextX = right;
++            int coveredY = rect.y;
++            for (int i = 0; i < count; ++i) {
++                const short4 &item = cover[i];
++                if (item.x > x) {
++                    nextX = min(nextX, int(item.x));
++                } else if (item.z > x) {
++                    nextX = min(nextX, int(item.z));
++                    if (item.y <= coveredY)
++                        coveredY = max(coveredY, int(item.w));
++                }
++            }
++            if (coveredY < top)
++                return false;
++            x = nextX;
++        }
++        return true;
++    }
++
++    // A later opaque draw of identical geometry resolves any equal-depth overlap.
++    // Earlier draws can be omitted if all of their scissor is covered by later draws.
+     void markCoveredOpaqueRooms(RoomDesc *roomsList, int roomsCount, const short4 &viewport,
+-                                bool *skip) {
++                                bool *skip, bool useUnion) {
+         short4 scissors[256];
++        short4 coverage[256];
+         for (int i = roomsCount - 1; i >= 0; --i) {
+             const short4 rect = getPortalRect(roomsList[i].portal, viewport);
+             scissors[i] = rect;
++            const int right = rect.x + rect.z;
++            const int top = rect.y + rect.w;
++            int coverCount = 0;
++            int64 coverArea = 0;
+             for (int later = i + 1; later < roomsCount; ++later) {
+-                if (roomsList[i].index != roomsList[later].index) continue;
++                if (roomsList[i].index != roomsList[later].index || (useUnion && skip[later]))
++                    continue;
+                 const short4 &cover = scissors[later];
+-                if (cover.x <= rect.x && cover.y <= rect.y &&
+-                    cover.x + cover.z >= rect.x + rect.z &&
+-                    cover.y + cover.w >= rect.y + rect.w) {
++                const int coverRight = cover.x + cover.z;
++                const int coverTop = cover.y + cover.w;
++                if (cover.x <= rect.x && cover.y <= rect.y && coverRight >= right && coverTop >= top) {
+                     skip[i] = true;
+                     break;
+                 }
++
++                if (useUnion) {
++                    const int left = max(int(rect.x), int(cover.x));
++                    const int bottom = max(int(rect.y), int(cover.y));
++                    const int endX = min(right, coverRight);
++                    const int endY = min(top, coverTop);
++                    if (left < endX && bottom < endY) {
++                        coverage[coverCount++] = short4(left, bottom, endX, endY);
++                        coverArea += int64(endX - left) * (endY - bottom);
++                    }
++                }
+             }
++            if (!skip[i] && coverCount > 1 && coverArea >= int64(rect.z) * rect.w)
++                skip[i] = coversOpaqueScissor(rect, coverage, coverCount);
+         }
+     }
+ 
+@@ -2320,12 +2381,16 @@ struct Level : IGame {
+             const char *value = getenv("OPENLARA_AUDIT_SKIP_COVERED_OPAQUE");
+             return !value || strcmp(value, "0") != 0;
+         }();
++        static const bool coveredRoomUnion = []() {
++            const char *value = getenv("OPENLARA_AUDIT_UNION_COVERED_OPAQUE");
++            return value && strcmp(value, "1") == 0;
++        }();
+         bool skip[256] = {};
+         const bool cullCovered = coveredRoomCulling && level.version == TR::VER_TR1_PC &&
+                                  Core::pass == Core::passCompose && transp == 0 &&
+                                  roomsCount <= COUNT(skip);
+         if (cullCovered)
+-            markCoveredOpaqueRooms(roomsList, roomsCount, vp, skip);
++            markCoveredOpaqueRooms(roomsList, roomsCount, vp, skip, coveredRoomUnion);
+     #endif
+ 
+         while (i != end) {
+@@ -2402,6 +2467,30 @@ struct Level : IGame {
+         Core::setBlendMode(bmNone);
+     }
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    const TR::Room::DynLight *getDoorPortalLight(const Door &door, const TR::Room &room) const {
++        const bool flipped = level.state.flags.flipped;
++        const int pairedRoom = door.block[flipped].roomIndex[1];
++        if (pairedRoom == TR::NO_ROOM)
++            return NULL;
++
++        // The cached collision sectors retain their physical room IDs. The
++        // rendered portals identify the live room after a flipmap swap.
++        for (int i = 0; i < room.portalsCount; ++i) {
++            const int adjacent = room.portals[i].roomIndex;
++            if (adjacent == door.getRoomIndex() ||
++                (adjacent != pairedRoom && (!flipped || level.rooms[adjacent].alternateRoom != pairedRoom)))
++                continue;
++
++            const TR::Room &other = level.rooms[adjacent];
++            if (other.dynLightsCount && other.dynLights[0].color.w != 1.0f &&
++                (!room.dynLightsCount || room.dynLights[0].id != other.dynLights[0].id))
++                return &other.dynLights[0];
++        }
++        return NULL;
++    }
++#endif
++
+     void renderEntity(const TR::Entity &entity) {
+         //if (entity.room != lara->getRoomIndex()) return;
+         if (Core::pass == Core::passShadow && !entity.castShadow()) return;
+@@ -2438,6 +2527,11 @@ struct Level : IGame {
+             type = Shader::MIRROR;
+     #endif
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        const bool previousFiniteModelMuzzle = mesh->finiteModelMuzzle;
++        mesh->finiteModelMuzzle = isModel && Core::pass == Core::passCompose && !Core::support.VBO &&
++                                 level.version == TR::VER_TR1_PC && entity.type != TR::Entity::CRYSTAL;
++    #endif
+         if (isModel) { // model
+             ASSERT(controller->intensity >= 0.0f);
+ 
+@@ -2481,8 +2575,16 @@ struct Level : IGame {
+                 fog.x = fog.y = fog.z = 0.0f;
+             Core::setFog(fog);
+         }
++        const bool lightDoor = Core::pass == Core::passCompose && level.version == TR::VER_TR1_PC && entity.isDoor();
++        if (lightDoor)
++            mesh->doorPortalLight = getDoorPortalLight(*static_cast<const Door *>(controller), room);
+     #endif
+         controller->render(camera->frustum, mesh, type, room.flags.water);
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        if (lightDoor)
++            mesh->doorPortalLight = NULL;
++        mesh->finiteModelMuzzle = previousFiniteModelMuzzle;
++    #endif
+     }
+ 
+     void loadNextLevelData() {
+@@ -2582,6 +2684,9 @@ struct Level : IGame {
+         float volWater, volTrack;
+ 
+         if (invActive || level.isTitle()) {
++            if (level.version == TR::VER_TR1_PC && effect == TR::Effect::TR1_DROP_SAND)
++                Sound::stop(TR::SND_SAND, &effectSoundPosition);
++
+             Sound::reverb.setRoomSize(vec3(1.0f));
+             Sound::listener[0].underwater = false;
+             volWater = 0.0f;
+@@ -2622,6 +2727,8 @@ struct Level : IGame {
+                     c = next;
+                 }
+             } else {
++                if (level.version == TR::VER_TR1_PC && effect == TR::Effect::TR1_DROP_SAND)
++                    Sound::stop(TR::SND_SAND, &effectSoundPosition);
+                 if (camera->spectator) {
+                     camera->update();
+                 }
+@@ -2685,8 +2792,48 @@ struct Level : IGame {
+         if (effect == TR::Effect::NONE)
+             return;
+ 
++        const float elapsed = effectTimer;
+         effectTimer += Core::deltaTime;
+ 
++        if (level.version == TR::VER_TR1_PC) {
++            // The PC effects advance on 30 Hz ticks. Keep that clock even when
++            // OpenLara updates in smaller steps.
++            const int tick = int(elapsed * 30.0f + 0.001f);
++            switch (effect) {
++                case TR::Effect::TR1_RAISE_BLOCK:
++                    playSound(TR::SND_RAISE_BLOCK);
++                    effect = TR::Effect::NONE;
++                    return;
++                case TR::Effect::TR1_DROP_SAND:
++                    if (effectIdx == 0) {
++                        playSound(TR::SND_TRAPDOOR_OPEN);
++                        effectIdx = 1;
++                    }
++                    if (tick > 120) {
++                        Sound::stop(TR::SND_SAND, &effectSoundPosition);
++                        effect = TR::Effect::NONE;
++                    } else {
++                        effectSoundPosition = camera->target.pos + vec3(0.0f, tick * 100.0f, 0.0f);
++                        if (!Sound::moveSource(TR::SND_SAND, effectSoundPosition))
++                            playSound(TR::SND_SAND, effectSoundPosition, Sound::PAN);
++                    }
++                    return;
++                case TR::Effect::TR1_CHAIN_BLOCK:
++                    if (effectIdx == 0) {
++                        // The shipped level contains the chain sample. The original
++                        // executable used the secret chime at this point instead.
++                        playSound(level.soundsMap[TR::SND_CHAIN_BLOCK] >= 0 ? TR::SND_CHAIN_BLOCK : TR::SND_SECRET);
++                        effectIdx = 1;
++                    }
++                    if (tick >= 54) {
++                        playSound(TR::SND_WATER_SPLASH);
++                        effect = TR::Effect::NONE;
++                    }
++                    return;
++                default: break;
++            }
++        }
++
+         switch (effect) {
+             case TR::Effect::TR1_FLICKER : {
+                 int idx = effectIdx;
+diff --git a/src/mesh.h b/src/mesh.h
+index 698c8a181f941c54894f38e7cfcd1ba2e4f9fd1a..61ff8f6e24f64205cb76443078befcbec41ec7df 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -7,6 +7,7 @@
+ #include "muzzle_flash_material.h"
+ #include "ffp_world_lighting.h"
+ #include "ffp_model_lighting.h"
++#include "ffp-door-lighting.h"
+ 
+ #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && defined(SPLIT_BY_TILE)
+     #include <algorithm>
+@@ -175,10 +176,41 @@ struct MeshBuilder {
+ 
+     struct RoomRange {
+         Geometry  geometry[3]; // opaque, double-side alpha, additive
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        Array<Box> opaqueBounds;
++        Array<Box> opaqueChunks;
++        Array<int> opaqueChunkStart;
++    #endif
+         Dynamic   dynamic[3];  // lists of dynamic polygons (with animated textures) like lava, waterfalls etc.
+         MeshRange sprites;
+         MeshRange waterVolume;
+         int       split;
++
++        void swapWith(RoomRange &other) {
++            for (int i = 0; i < COUNT(geometry); i++) {
++                swap(geometry[i], other.geometry[i]);
++                swap(dynamic[i], other.dynamic[i]);
++            }
++            swap(sprites, other.sprites);
++            swap(waterVolume, other.waterVolume);
++            swap(split, other.split);
++        #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            // Array copies share storage. Swap ownership without copying.
++            swapStorage(opaqueBounds, other.opaqueBounds);
++            swapStorage(opaqueChunks, other.opaqueChunks);
++            swapStorage(opaqueChunkStart, other.opaqueChunkStart);
++        #endif
++        }
++
++    private:
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        template <typename T>
++        static void swapStorage(Array<T> &a, Array<T> &b) {
++            swap(a.capacity, b.capacity);
++            swap(a.length, b.length);
++            swap(a.items, b.items);
++        }
++    #endif
+     } *rooms;
+ 
+     struct ModelRange {
+@@ -201,6 +233,10 @@ struct MeshBuilder {
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+         Array<ubyte4> roomLightingColors{0};
+         FFPModelLighting::Cache modelLighting;
++        FFPModelLighting::OrdinaryCache ordinaryModelLighting;
++        bool finiteModelMuzzle = false;
++        std::map<int, FFPDoorLighting::Range> doorLighting;
++        const TR::Room::DynLight *doorPortalLight = NULL;
+         bool viewUnderwater = false;
+         EnvironmentReflection::Material *environmentReflection = NULL;
+     #endif
+@@ -215,6 +251,92 @@ struct MeshBuilder {
+         BLEND_ADD   = 4,
+     };
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    enum { RoomCullChunkIndices = 12 * 3 };
++
++    static int roomCullMode() {
++        static const int mode = []() {
++            const char *value = getenv("OPENLARA_AUDIT_CULL_ROOM_RANGES");
++            if (!value) return 0;
++            if (strcmp(value, "trim") == 0) return 2;
++            return strcmp(value, "1") == 0 ? 1 : 0;
++        }();
++        return mode;
++    }
++
++    void buildOpaqueBounds(const Index *indices, const Vertex *vertices) {
++        const bool splitRanges = roomCullMode() == 2;
++        for (int roomIndex = 0; roomIndex < level->roomsCount; ++roomIndex) {
++            RoomRange &room = rooms[roomIndex];
++            const Geometry &opaque = room.geometry[0];
++            for (int i = 0; i < opaque.count; ++i) {
++                const MeshRange &range = opaque.ranges[i];
++                const Vertex *base = vertices + range.vStart;
++                const Index *references = indices + range.iStart;
++                const int stride = splitRanges ? RoomCullChunkIndices : range.iCount;
++                const vec3 first = base[references[0]].coord;
++                Box rangeBounds(first, first);
++                if (splitRanges)
++                    room.opaqueChunkStart.push(room.opaqueChunks.length);
++                for (int chunk = 0; chunk < range.iCount; chunk += stride) {
++                    const vec3 position = base[references[chunk]].coord;
++                    Box chunkBounds(position, position);
++                    for (int j = chunk + 1; j < min(chunk + stride, range.iCount); ++j) {
++                        const vec3 next = base[references[j]].coord;
++                        chunkBounds += next;
++                    }
++                    rangeBounds += chunkBounds;
++                    if (splitRanges)
++                        room.opaqueChunks.push(chunkBounds);
++                }
++                room.opaqueBounds.push(rangeBounds);
++            }
++            if (splitRanges)
++                room.opaqueChunkStart.push(room.opaqueChunks.length);
++        }
++    }
++
++    struct RoomClip {
++        vec4 planes[6];
++
++        explicit RoomClip(bool enabled) {
++            if (!enabled) return;
++            const mat4 clip = Core::mProj * (Core::mView * Core::mModel);
++            const vec4 x(clip.e00, clip.e01, clip.e02, clip.e03);
++            const vec4 y(clip.e10, clip.e11, clip.e12, clip.e13);
++            const vec4 z(clip.e20, clip.e21, clip.e22, clip.e23);
++            const vec4 w(clip.e30, clip.e31, clip.e32, clip.e33);
++            const short4 viewport = Core::viewport;
++            const short4 scissor = Core::scissor;
++            const float sx = 2.0f / viewport.z;
++            const float sy = 2.0f / viewport.w;
++            // Expand the actual scissor by four pixels to absorb driver rounding
++            // and sample locations. Test homogeneous planes without dividing by W.
++            const float left = (scissor.x - viewport.x - 4) * sx - 1.0f;
++            const float right = (scissor.x - viewport.x + scissor.z + 4) * sx - 1.0f;
++            const float bottom = (scissor.y - viewport.y - 4) * sy - 1.0f;
++            const float top = (scissor.y - viewport.y + scissor.w + 4) * sy - 1.0f;
++            planes[0] = x - w * left;
++            planes[1] = w * right - x;
++            planes[2] = y - w * bottom;
++            planes[3] = w * top - y;
++            planes[4] = w + z;
++            planes[5] = w - z;
++        }
++
++        bool rejects(const Box &box) const {
++            for (const auto &p : planes) {
++                const float x = p.x >= 0.0f ? box.max.x : box.min.x;
++                const float y = p.y >= 0.0f ? box.max.y : box.min.y;
++                const float z = p.z >= 0.0f ? box.max.z : box.min.z;
++                if (p.x*x + p.y*y + p.z*z + p.w < -2.0f)
++                    return true;
++            }
++            return false;
++        }
++    };
++#endif
++
+     MeshBuilder(TR::Level *level, Texture *atlas) : atlas(atlas), level(level) {
+         dynMesh = new Mesh(NULL, COUNT(dynIndices), NULL, COUNT(dynVertices), 1, true);
+         dynRange.vStart = 0;
+@@ -674,6 +796,11 @@ struct MeshBuilder {
+ 
+         LOG("MegaMesh (i:%d v:%d a:%d, size:%d)\n", iCount, vCount, aCount, int(iCount * sizeof(Index) + vCount * sizeof(GAPI::Vertex)));
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        if (level->version == TR::VER_TR1_PC && roomCullMode())
++            buildOpaqueBounds(indices, vertices);
++    #endif
++
+     // compile buffer and ranges
+         mesh = new Mesh(indices, iCount, vertices, vCount, aCount, false);
+         delete[] indices;
+@@ -742,7 +869,7 @@ struct MeshBuilder {
+     void flipMap() {
+         for (int i = 0; i < level->roomsCount; i++)
+             if (level->rooms[i].alternateRoom > -1)
+-                swap(rooms[i], rooms[level->rooms[i].alternateRoom]);
++                rooms[i].swapWith(rooms[level->rooms[i].alternateRoom]);
+     }
+ 
+     inline short4 rotate(const short4 &v, int dir) {
+@@ -1362,9 +1489,10 @@ struct MeshBuilder {
+             //}
+             TR::TextureInfo *material = f.colored ? (useRoomTex ? &whiteRoom : &whiteObject) : &level->objectTextures[f.flags.texture];
+         #ifdef OPENLARA_FFP_WORLD_MIPS
+-            if (guardLaraHair) {
+-                if (TR::TextureInfo *guarded = atlas->getLaraHairTexture(f))
+-                    material = guarded;
++            if (!useRoomTex) {
++                TR::TextureInfo *guarded = guardLaraHair ? atlas->getLaraHairTexture(f) : NULL;
++                if (!guarded) guarded = atlas->getGuardedModelTexture(f);
++                if (guarded) material = guarded;
+             }
+         #endif
+             TR::TextureInfo &t = *material;
+@@ -1768,9 +1896,43 @@ struct MeshBuilder {
+         Geometry &geom = padded ? ridgeGeometry : original;
+     #else
+         Geometry &geom = original;
++    #endif
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        const auto &bounds = rooms[roomIndex].opaqueBounds;
++        const GAPI::Texture *target = Core::renderState & RS_TARGET ? Core::reqTarget.texture : Core::active.target;
++        const bool cull = transparent == 0 && Core::pass == Core::passCompose && &geom == &original &&
++                          !waterTint && !room.flags.water && !Core::defaultTarget && !target &&
++                          Core::viewport.z > 0 && Core::viewport.w > 0 &&
++                          Core::scissor.z > 0 && Core::scissor.w > 0 && bounds.length == geom.count && geom.count;
++        RoomClip clip(cull);
+     #endif
+         for (int i = 0; i < geom.count; i++) {
++        #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            if (cull && clip.rejects(bounds.items[i]))
++                continue;
++            MeshRange range = geom.ranges[i];
++            const RoomRange &drawRoom = rooms[roomIndex];
++            // Keep the original range when muzzle lighting could select a
++            // different vertex-color path based on any of its vertices.
++            if (cull && !receiverMask && drawRoom.opaqueChunkStart.length) {
++                const int *starts = drawRoom.opaqueChunkStart.items;
++                const Box *chunks = drawRoom.opaqueChunks.items;
++                const int start = starts[i];
++                int first = start;
++                int end = starts[i + 1];
++                while (first < end && clip.rejects(chunks[first]))
++                    ++first;
++                if (first == end)
++                    continue;
++                while (end > first + 1 && clip.rejects(chunks[end - 1]))
++                    --end;
++                const int removed = (first - start) * RoomCullChunkIndices;
++                range.iCount = min(range.iCount, (end - start) * RoomCullChunkIndices) - removed;
++                range.iStart += removed;
++            }
++        #else
+             MeshRange &range = geom.ranges[i];
++        #endif
+ 
+         #ifdef SPLIT_BY_TILE
+             int clutOffset = level->rooms[roomIndex].flags.water ? 512 : 0;
+@@ -1934,6 +2096,47 @@ struct MeshBuilder {
+         mesh->render(range);
+     }
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    bool drawDoorLight(const MeshRange &range, uint32 lights, int instanceShade, bool useRoomAmbient, bool submerged) {
++        FFPDoorLighting::Range &samples = doorLighting[range.iStart];
++        if (!samples.checked)
++            samples.prepare(*mesh, range);
++        if (!samples.valid)
++            return false;
++
++        const bool baked = instanceShade >= 0;
++        const bool hasMainLight = Core::lightColor[0].w != 1.0f;
++        const float ambient = hasMainLight || useRoomAmbient ? Core::active.material.y : 1.0f;
++        const vec3 *tint = submerged ? &WATER_TINT : NULL;
++
++        glPushAttrib(GL_LIGHTING_BIT);
++        if (samples.light(lights, doorPortalLight, instanceShade, baked, ambient, tint)) {
++            glDisable(GL_LIGHTING);
++            renderBuffer(samples.indices.data(), int(samples.indices.size()),
++                         samples.vertices.data(), int(samples.vertices.size()));
++        } else {
++            // Rear-facing and out-of-range sources leave the authored draw exact.
++            for (int slot = 1; slot < MAX_LIGHTS; ++slot)
++                if (lights & (1u << slot))
++                    glDisable(GL_LIGHT0 + slot);
++            if (!hasMainLight)
++                glDisable(GL_LIGHTING);
++
++            if (!baked || !modelLighting.draw(*mesh, range, instanceShade, false, tint, lights)) {
++                const bool ambientOnly = !hasMainLight && useRoomAmbient && ambient < 1.0f;
++                vec3 modulation = submerged ? WATER_TINT : vec3(1.0f);
++                if (ambientOnly)
++                    modulation *= ambient;
++                if ((!ambientOnly && !submerged) ||
++                    !FFPWorldLighting::drawModelTint(*mesh, range, roomLightingColors, modulation, *level, TR::NO_ROOM))
++                    mesh->render(range);
++            }
++        }
++        glPopAttrib();
++        return true;
++    }
++#endif
++
+     void renderModel(int modelIndex, bool underwater = false, bool muzzleFlash = false,
+                      float waterHeight = float(TR::NO_WATER), int16 waterRoom = TR::NO_ROOM,
+                      int instanceShade = -1, bool worldPickup = false, bool useRoomAmbient = false) {
+@@ -1942,12 +2145,19 @@ struct MeshBuilder {
+ 
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+         const bool useViewTint = Core::pass == Core::passCompose && viewUnderwater;
++        const TR::Entity::Type modelType = level->models[modelIndex].type;
++        const bool door = Core::pass == Core::passCompose && level->version == TR::VER_TR1_PC &&
++                          modelType >= TR::Entity::DOOR_1 && modelType <= TR::Entity::DOOR_8;
++        const uint32 doorLights = door ? FFPModelLighting::Cache::pointLights() & ~1u : 0u;
+         if (useViewTint)
+             waterRoom = TR::NO_ROOM;
+ 
+-        // Fixed-function lighting is disabled when there are no active light slots.
++        const uint32 activeLights = FFPModelLighting::Cache::pointLights();
++        const uint32 muzzleLights = finiteModelMuzzle ? activeLights & Core::muzzleLightMask : 0u;
++        const uint32 ordinaryLights = activeLights & ~muzzleLights;
++        // Match the ordinary baseline when the only active slots are finite muzzle sources.
+         const bool ambientOnly = useRoomAmbient && !models[modelIndex].hasBakedVertexShades &&
+-                                 Core::active.material.y < 1.0f && !FFPModelLighting::Cache::pointLights();
++                                 Core::active.material.y < 1.0f && !ordinaryLights;
+     #endif
+         int part = 0;
+         Geometry &geom = models[modelIndex].geometry[transparent];
+@@ -1998,12 +2208,21 @@ struct MeshBuilder {
+                         continue;
+                     }
+                     const bool submerged = useViewTint || Core::mModel.getPos().y >= waterHeight;
++                    if (doorLights || (door && doorPortalLight)) {
++                        const int doorShade = models[modelIndex].hasBakedVertexShades
++                            ? min(instanceShade, int(FFPModelLighting::ShadeMax)) : -1;
++                        if (drawDoorLight(range, doorLights, doorShade, useRoomAmbient, submerged))
++                            continue;
++                    }
+                     if (Core::pass == Core::passCompose && level->version == TR::VER_TR1_PC &&
+                         instanceShade >= 0 && waterRoom == TR::NO_ROOM && (worldPickup || models[modelIndex].hasBakedVertexShades) &&
+                         modelLighting.draw(*mesh, range, min(instanceShade, int(FFPModelLighting::ShadeMax)),
+                                            worldPickup, submerged ? &WATER_TINT : NULL))
+                         continue;
+                     const bool waterTint = waterRoom != TR::NO_ROOM || submerged;
++                    if (muzzleLights && ordinaryModelLighting.draw(*mesh, range, muzzleLights, ordinaryLights,
++                            ambientOnly, waterTint ? &WATER_TINT : NULL, *level, waterRoom))
++                        continue;
+                     if (Core::pass == Core::passCompose && (ambientOnly || waterTint)) {
+                         vec3 modulation = waterTint ? WATER_TINT : vec3(1.0f);
+                         if (ambientOnly)
+diff --git a/src/model-texture-guards.h b/src/model-texture-guards.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e98489882be7e25ae91209b62e2e95346f3bd3eb
+--- /dev/null
++++ b/src/model-texture-guards.h
+@@ -0,0 +1,109 @@
++#ifndef H_MODEL_TEXTURE_GUARDS
++#define H_MODEL_TEXTURE_GUARDS
++
++#include <algorithm>
++#include <utility>
++#include <vector>
++
++// Each source page keeps one destination page. Existing material runs and
++// their submission order can therefore remain intact.
++struct ModelTextureGuards {
++#ifndef OPENLARA_MODEL_GUTTER
++    enum { Gutter = 8 };
++#else
++    enum { Gutter = OPENLARA_MODEL_GUTTER };
++#endif
++
++    struct Crop {
++        short4 source;
++        int x, y;
++        std::vector<int> materials;
++
++        int width() const { return source.z - source.x + 1 + Gutter * 2; }
++        int height() const { return source.w - source.y + 1 + Gutter * 2; }
++
++        friend void swap(Crop &a, Crop &b) {
++            Crop temporary(std::move(a));
++            a = std::move(b);
++            b = std::move(temporary);
++        }
++    };
++
++    static std::vector<uint8> usedMaterials(const TR::Level &level) {
++        std::vector<uint8> used(level.objectTexturesCount, 0);
++        for (int i = 0; i < level.modelsCount; ++i) {
++            const TR::Model &model = level.models[i];
++            for (int j = 0; j < model.mCount; ++j) {
++                const int slot = model.mStart + j;
++                if (slot >= level.meshOffsetsCount) continue;
++                const int index = level.meshOffsets[slot];
++                if (index < 0 || index >= level.meshesCount || (!index && slot)) continue;
++                const TR::Mesh &mesh = level.meshes[index];
++                for (int f = 0; f < mesh.fCount; ++f) {
++                    const TR::Face &face = mesh.faces[f];
++                    if (!face.colored && face.flags.texture < level.objectTexturesCount)
++                        used[face.flags.texture] = max(used[face.flags.texture], uint8(face.triangle ? 3 : 4));
++                }
++            }
++        }
++        return used;
++    }
++
++    static int place(std::vector<Crop> &crops, int width, int limit) {
++        int x = 0, y = 0, rowHeight = 0;
++        for (Crop &crop : crops) {
++            if (crop.width() > width) return 0;
++            if (x + crop.width() > width) {
++                x = 0;
++                y += rowHeight;
++                rowHeight = 0;
++            }
++            crop.x = x;
++            crop.y = y;
++            x += crop.width();
++            rowHeight = max(rowHeight, crop.height());
++            if (y + rowHeight > limit) return 0;
++        }
++        int potHeight = 16;
++        while (potHeight < y + rowHeight) potHeight *= 2;
++        return potHeight;
++    }
++
++    static bool pack(std::vector<Crop> &crops, int &width, int &height) {
++        std::sort(crops.begin(), crops.end(), [](const Crop &a, const Crop &b) {
++            if (a.height() != b.height()) return a.height() > b.height();
++            if (a.width() != b.width()) return a.width() > b.width();
++            if (a.source.y != b.source.y) return a.source.y < b.source.y;
++            return a.source.x < b.source.x;
++        });
++        int bestArea = 1024 * 1024 + 1;
++        for (int w = 16; w <= 1024; w *= 2) {
++            const int h = place(crops, w, 1024);
++            if (h && (h * w < bestArea || (h * w == bestArea && max(w, h) < max(width, height)))) {
++                width = w;
++                height = h;
++                bestArea = w * h;
++            }
++        }
++        return bestArea <= 1024 * 1024 && place(crops, width, 1024) != 0;
++    }
++
++    static void copyCrop(const Crop &crop, int width, uint32 *dest, const uint32 *source) {
++        for (int y = 0; y < crop.height(); ++y) {
++            const int sy = clamp(crop.source.y + y - Gutter, int(crop.source.y), int(crop.source.w));
++            uint32 *row = dest + (crop.y + y) * width + crop.x;
++            for (int x = 0; x < crop.width(); ++x) {
++                const int sx = clamp(crop.source.x + x - Gutter, int(crop.source.x), int(crop.source.z));
++                row[x] = source[sy * 256 + sx];
++            }
++        }
++    }
++
++    static short2 remap(const Crop &crop, short2 uv, int width, int height) {
++        const int x = crop.x + Gutter + uv.x - crop.source.x;
++        const int y = crop.y + Gutter + uv.y - crop.source.y;
++        return short2((2 * x + 1) * 16384 / width, (2 * y + 1) * 16384 / height);
++    }
++};
++
++#endif
+diff --git a/src/objects.h b/src/objects.h
+index 6ca6987b0c68475015ce56ad4c503c80c85bf4f3..bab77053971388711fe4c714bd8decc0cd11106d 100644
+--- a/src/objects.h
++++ b/src/objects.h
+@@ -926,6 +926,42 @@ struct Crystal : Controller {
+         getRoom().addDynLight(entity, vec4(lightPos, 0.0f), CRYSTAL_LIGHT_COLOR);
+     }
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    int reflectionSubdivisions(int maximum) {
++        static const bool distanceLOD = []() {
++            const char *value = getenv("OPENLARA_AUDIT_CRYSTAL_LOD");
++            return !value || strcmp(value, "1") == 0;
++        }();
++        if (!distanceLOD || Core::pass != Core::passCompose ||
++            Core::viewport.z <= 0 || Core::viewport.w <= 0)
++            return maximum;
++
++        const Box box = getBoundingBox();
++        vec2 low(INF, INF), high(-INF, -INF);
++        for (int corner = 0; corner < 8; ++corner) {
++            const vec4 point(corner & 1 ? box.max.x : box.min.x,
++                             corner & 2 ? box.max.y : box.min.y,
++                             corner & 4 ? box.max.z : box.min.z, 1.0f);
++            const vec4 clip = Core::mViewProj * point;
++            if (clip.w <= EPS)
++                return maximum;
++            const vec2 ndc(clip.x / clip.w, clip.y / clip.w);
++            low.x = min(low.x, ndc.x);
++            low.y = min(low.y, ndc.y);
++            high.x = max(high.x, ndc.x);
++            high.y = max(high.y, ndc.y);
++        }
++
++        // Use the larger projected dimension so an edge-on or off-center pose
++        // keeps enough room reflections. Keep close views at the chosen quality.
++        const float pixels = 0.5f * max((high.x - low.x) * Core::viewport.z,
++                                        (high.y - low.y) * Core::viewport.w);
++        if (pixels >= 64.0f) return maximum;
++        if (pixels >= 28.0f) return min(maximum, 4);
++        return pixels >= 12.0f ? 2 : 1;
++    }
++#endif
++
+     virtual void render(Frustum *frustum, MeshBuilder *mesh, Shader::Type type, bool caustics) {
+         Core::setMaterial(0.5, 0.5, 3.0, 0.0f); // 0.0f - use vertex normal as texcoord
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+@@ -944,7 +980,7 @@ struct Crystal : Controller {
+             const char *mode = getenv("OPENLARA_CRYSTAL_REFLECTION");
+             return mode && strcmp(mode, "cube4") == 0 ? 4 : 8;
+         }();
+-        EnvironmentReflection::Material material(roomReflection.faces, tint, subdivisions);
++        EnvironmentReflection::Material material(roomReflection.faces, tint, reflectionSubdivisions(subdivisions));
+         EnvironmentReflection::Material *const previous = mesh->environmentReflection;
+         mesh->environmentReflection = &material;
+         Controller::render(frustum, mesh, type, caustics);
+@@ -1292,7 +1328,7 @@ struct Lightning : Controller {
+     bool  flash;
+     bool  armed;
+ 
+-    Lightning(IGame *game, int entity) : Controller(game, entity), timer(0), flash(false) {}
++    Lightning(IGame *game, int entity) : Controller(game, entity), timer(0), flash(false), armed(true) {}
+ 
+     virtual void update() {
+         if (isActive()) {
+@@ -1305,12 +1341,12 @@ struct Lightning : Controller {
+                     if (level->state.flags.flipped)
+                         game->flipMap();
+                     flash = false;
+-                    armed = true;
+                     timer = (35.0f + randf() * 45.0f) / 30.0f;                    
+                 } else {
+                     if (!level->state.flags.flipped)
+                         game->flipMap();
+                     flash = true;
++                    armed = true;
+                     timer = 20.0f / 30.0f;
+ 
+                     bool hasTargets = getModel()->mCount > 1; // LEVEL4 has, LEVEL10C not
+diff --git a/src/sound.h b/src/sound.h
+index 50bc8717e5014d8f78ff471ae00bfc4092831a47..25dbb175ae449e4001228df7be7f48906a02c492 100644
+--- a/src/sound.h
++++ b/src/sound.h
+@@ -1376,13 +1376,27 @@ namespace Sound {
+         return NULL;
+     }
+ 
+-    void stop(int id = -1)
++    bool moveSource(int id, const vec3 &source)
++    {
++        OS_LOCK(lock);
++        for (int i = 0; i < channelsCount; i++)
++        {
++            Sample *channel = channels[i];
++            if (channel->id == id && channel->uniquePtr == &source && channel->isPlaying) {
++                channel->pos = source;
++                return true;
++            }
++        }
++        return false;
++    }
++
++    void stop(int id = -1, const vec3 *source = NULL)
+     {
+         OS_LOCK(lock);
+ 
+         for (int i = 0; i < channelsCount; i++)
+         {
+-            if (id == -1 || channels[i]->id == id)
++            if ((id == -1 || channels[i]->id == id) && (!source || channels[i]->uniquePtr == source))
+             {
+                 channels[i]->stop();
+             }
+diff --git a/src/texture.h b/src/texture.h
+index d23db72032b2612120a2a56c704765467484f6f1..05196eec9306d34b2096d1dd88320baf2b16e69f 100644
+--- a/src/texture.h
++++ b/src/texture.h
+@@ -7,6 +7,9 @@
+ #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && !defined(_GAPI_GLES)
+     #define OPENLARA_FFP_WORLD_MIPS
+     #include <vector>
++    #ifdef SPLIT_BY_TILE
++        #include "model-texture-guards.h"
++    #endif
+ 
+ namespace OpaqueRoomMipmaps {
+     enum Mode { ORIGINAL, B, C, BILINEAR, TRILINEAR };
+@@ -138,6 +141,9 @@ struct Texture : GAPI::Texture {
+                 Texture **opaqueRoomTiles = NULL;
+                 int opaqueRoomTileCount = 0;
+                 Texture *ridgePages[2] = {};
++                enum { ModelGuardFirstPage = 64 };
++                Texture *modelGuardPages[COUNT(tiles)] = {};
++                std::vector<TR::TextureInfo> modelGuardMaterials;
+ 
+                 enum { LaraHairJoint = 14, LaraHairMaterialCount = 6 };
+                 struct LaraHairMaterial {
+@@ -173,6 +179,12 @@ struct Texture : GAPI::Texture {
+         #elif defined(_GAPI_GU)
+             bindTileCLUT(tiles + tile, cluts + clut);
+         #else
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            if (tile >= ModelGuardFirstPage && tile < ModelGuardFirstPage + COUNT(modelGuardPages)) {
++                modelGuardPages[tile - ModelGuardFirstPage]->bind(0);
++                return;
++            }
++        #endif
+             tiles[tile]->bind(0);
+         #endif
+         }
+@@ -186,6 +198,87 @@ struct Texture : GAPI::Texture {
+                 bindTile(tile, clut);
+         }
+ 
++        TR::TextureInfo *getGuardedModelTexture(const TR::Face &face) {
++            if (face.colored || face.flags.texture >= modelGuardMaterials.size()) return NULL;
++            TR::TextureInfo &material = modelGuardMaterials[face.flags.texture];
++            return material.tile >= ModelGuardFirstPage ? &material : NULL;
++        }
++
++        void initModelTextureGuards(const Tile *source, const TR::Level &level) {
++            const char *setting = getenv("OPENLARA_MODEL_TEXTURE_GUARDS");
++            if (level.version != TR::VER_TR1_PC || (setting && strcmp(setting, "0") == 0))
++                return;
++
++            const std::vector<uint8> used = ModelTextureGuards::usedMaterials(level);
++            std::vector<ModelTextureGuards::Crop> crops[COUNT(modelGuardPages)];
++            int eligible = 0;
++            modelGuardMaterials.resize(level.objectTexturesCount);
++            for (int i = 0; i < level.objectTexturesCount; ++i) {
++                modelGuardMaterials[i].tile = 0;
++                if (!used[i]) continue;
++                const TR::TextureInfo &t = level.objectTextures[i];
++                if (t.animated || t.tile >= level.tilesCount || t.tile >= COUNT(crops)) continue;
++                const Tile &page = source[t.tile];
++                if (page.replacement || page.width != 256 || page.height != 256 || !page.data) continue;
++                const short4 bounds = t.getMinMax();
++                if (bounds.x < 0 || bounds.y < 0 || bounds.z >= 256 || bounds.w >= 256) continue;
++                if (used[i] == 4 && (t.texCoord[3].x < bounds.x || t.texCoord[3].x > bounds.z ||
++                                     t.texCoord[3].y < bounds.y || t.texCoord[3].y > bounds.w))
++                    continue;
++                auto &list = crops[t.tile];
++                auto entry = std::find_if(list.begin(), list.end(), [&](const ModelTextureGuards::Crop &crop) {
++                    return crop.source == bounds;
++                });
++                if (entry == list.end()) {
++                    list.push_back({bounds, 0, 0, {}});
++                    entry = list.end() - 1;
++                }
++                entry->materials.push_back(i);
++                ++eligible;
++            }
++
++            GLint originalBinding = 0;
++            glGetIntegerv(GL_TEXTURE_BINDING_2D, &originalBinding);
++            GAPI::Texture *originalTexture = Core::active.textures[sDiffuse];
++            int packedPages = 0, packedMaterials = 0;
++            size_t baseBytes = 0;
++            for (int page = 0; page < COUNT(crops); ++page) {
++                if (crops[page].empty()) continue;
++                int width = 0, height = 0;
++                if (!ModelTextureGuards::pack(crops[page], width, height)) continue;
++                std::vector<uint32> pixels(width * height, 0);
++                for (const auto &crop : crops[page])
++                    ModelTextureGuards::copyCrop(crop, width, pixels.data(), source[page].data);
++
++                Texture *guard = new Texture(width, height, 1, FMT_RGBA, 0, pixels.data());
++                GLint uploadedWidth = 0, uploadedHeight = 0;
++                glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &uploadedWidth);
++                glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &uploadedHeight);
++                if (uploadedWidth != width || uploadedHeight != height) {
++                    delete guard;
++                    continue;
++                }
++                modelGuardPages[page] = guard;
++                ++packedPages;
++                baseBytes += pixels.size() * sizeof(uint32);
++                for (const auto &crop : crops[page]) {
++                    for (int index : crop.materials) {
++                        TR::TextureInfo &material = modelGuardMaterials[index];
++                        material = level.objectTextures[index];
++                        material.tile = ModelGuardFirstPage + page;
++                        for (int corner = 0; corner < used[index]; ++corner)
++                            material.texCoordAtlas[corner] =
++                                ModelTextureGuards::remap(crop, material.texCoord[corner], width, height);
++                        ++packedMaterials;
++                    }
++                }
++            }
++            glBindTexture(GL_TEXTURE_2D, originalBinding);
++            Core::active.textures[sDiffuse] = originalTexture;
++            fprintf(stderr, "OPENLARA_MODEL_TEXTURE_GUARDS level=%d pages=%d materials=%d/%d gutter=%d rgba_bytes=%zu\n",
++                    int(level.id), packedPages, packedMaterials, eligible, int(ModelTextureGuards::Gutter), baseBytes);
++        }
++
+         TR::TextureInfo *getLaraHairTexture(const TR::Face &face) const {
+             if (!laraHairMaterials || face.colored || face.effects.additive)
+                 return NULL;
+@@ -510,6 +603,10 @@ struct Texture : GAPI::Texture {
+                 break;
+             tile->setFilterQuality(value);
+         }
++    #ifdef OPENLARA_FFP_WORLD_MIPS
++        for (Texture *page : modelGuardPages)
++            if (page) page->setFilterQuality(value);
++    #endif
+         glBindTexture(GL_TEXTURE_2D, previousBinding);
+         Core::active.textures[sDiffuse] = previousTexture;
+     }
+@@ -596,6 +693,11 @@ struct Texture : GAPI::Texture {
+             }
+             delete[] opaqueRoomTiles;
+             delete[] laraHairMaterials;
++            for (Texture *page : modelGuardPages) {
++                if (page && Core::active.textures[sDiffuse] == page)
++                    page->unbind(sDiffuse);
++                delete page;
++            }
+             for (Texture *page : ridgePages) {
+                 if (page && Core::active.textures[sDiffuse] == page)
+                     page->unbind(sDiffuse);

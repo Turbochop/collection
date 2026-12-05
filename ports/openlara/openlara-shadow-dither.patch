@@ -1,0 +1,131 @@
+diff --git a/src/gapi/gl.h b/src/gapi/gl.h
+index 7b75c388c1b2411bbe76524f187b45eae6e62f49..40f99be43399eda366d646f3ffe7af98b80589ff 100644
+--- a/src/gapi/gl.h
++++ b/src/gapi/gl.h
+@@ -1633,7 +1633,108 @@ namespace GAPI {
+     #endif // FFP
+     }
+ 
++
++#if defined(FFP) && defined(__SDL2__) && defined(_SDL2_OPENGL) && !defined(_GAPI_GLES)
++    static GLuint shadowDitherTexture[2];
++
++    bool shadowDitherEnabled() {
++        const static char *option = getenv("OPENLARA_SHADOW_DITHER");
++        return option && option[0] == '1' && option[1] == '\0';
++    }
++
++    void drawShadowDither(int width, int height) {
++        const static PFNGLBLENDEQUATIONPROC equation = reinterpret_cast<PFNGLBLENDEQUATIONPROC>(
++            SDL_GL_GetProcAddress("glBlendEquation"));
++        if (!equation || width <= 0 || height <= 0)
++            return;
++
++        glPushAttrib(GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT | GL_DEPTH_BUFFER_BIT | GL_ENABLE_BIT |
++                     GL_FOG_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT | GL_TRANSFORM_BIT);
++        glActiveTexture(GL_TEXTURE1);
++        glDisable(GL_TEXTURE_2D);
++        glActiveTexture(GL_TEXTURE0);
++        glEnable(GL_TEXTURE_2D);
++        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
++
++        if (!shadowDitherTexture[0]) {
++            // Equal positive and negative taps in every row and column.
++            static const int signs[16] = {
++                 1,  0, -1,  0,
++                 0, -1,  0,  1,
++                -1,  0,  1,  0,
++                 0,  1,  0, -1,
++            };
++            glGenTextures(2, shadowDitherTexture);
++            for (int pass = 0; pass < 2; ++pass) {
++                uint8 rgba[16][4];
++                for (int i = 0; i < 16; ++i) {
++                    const bool draw = signs[i] == (pass == 0 ? 1 : -1);
++                    rgba[i][0] = rgba[i][1] = rgba[i][2] = 1;
++                    rgba[i][3] = draw ? 255 : 0;
++                }
++                glBindTexture(GL_TEXTURE_2D, shadowDitherTexture[pass]);
++                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
++            }
++        }
++
++        glMatrixMode(GL_TEXTURE);
++        glPushMatrix();
++        glLoadIdentity();
++        glMatrixMode(GL_PROJECTION);
++        glPushMatrix();
++        glLoadIdentity();
++        glMatrixMode(GL_MODELVIEW);
++        glPushMatrix();
++        glLoadIdentity();
++
++        glDisable(GL_FOG);
++        glDisable(GL_LIGHTING);
++        glDisable(GL_CULL_FACE);
++        glDisable(GL_DEPTH_TEST);
++        glDisable(GL_STENCIL_TEST);
++        glDisable(GL_COLOR_LOGIC_OP);
++        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
++        glDisable(GL_TEXTURE_GEN_S);
++        glDisable(GL_TEXTURE_GEN_T);
++        glDisable(GL_TEXTURE_GEN_R);
++        glDisable(GL_TEXTURE_GEN_Q);
++        glDepthMask(GL_FALSE);
++        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
++        glEnable(GL_ALPHA_TEST);
++        glAlphaFunc(GL_GREATER, 0.0f);
++        glEnable(GL_BLEND);
++        glBlendFunc(GL_ONE, GL_ONE);
++
++        const GLfloat u = width * 0.25f, v = height * 0.25f;
++        for (int pass = 0; pass < 2; ++pass) {
++            glBindTexture(GL_TEXTURE_2D, shadowDitherTexture[pass]);
++            equation(pass == 0 ? GL_FUNC_ADD : GL_FUNC_REVERSE_SUBTRACT);
++            glBegin(GL_TRIANGLE_STRIP);
++            glTexCoord2f(0, 0); glVertex2f(-1, -1);
++            glTexCoord2f(u, 0); glVertex2f(+1, -1);
++            glTexCoord2f(0, v); glVertex2f(-1, +1);
++            glTexCoord2f(u, v); glVertex2f(+1, +1);
++            glEnd();
++        }
++
++        glPopMatrix();
++        glMatrixMode(GL_PROJECTION);
++        glPopMatrix();
++        glMatrixMode(GL_TEXTURE);
++        glPopMatrix();
++        glPopAttrib();
++    }
++#endif
++
+     void deinit() {
++#if defined(FFP) && defined(__SDL2__) && defined(_SDL2_OPENGL) && !defined(_GAPI_GLES)
++        glDeleteTextures(2, shadowDitherTexture);
++        shadowDitherTexture[0] = shadowDitherTexture[1] = 0;
++#endif
+         #ifdef FFP
+             #ifdef _SDL2_OPENGL
+                 deinitEnvironmentCapture();
+diff --git a/src/level.h b/src/level.h
+index f244f90a95af70eedf084215714d0f6bd64fe872..37123caa50e37ebaf9b035ad64d308019c96eed7 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -3237,6 +3237,13 @@ struct Level : IGame {
+     #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+         mesh->viewUnderwater = previousViewUnderwater;
+         mesh->viewWaterline = previousViewWaterline;
++    #if defined(__SDL2__) && !defined(_GAPI_GLES)
++        if (water && !Core::defaultTarget && !level.isTitle() && pass == Core::passCompose &&
++            GAPI::shadowDitherEnabled()) {
++            Core::validateRenderState();
++            GAPI::drawShadowDither(Core::viewport.z, Core::viewport.w);
++        }
++    #endif
+     #endif
+         if (showUI) {
+             renderUI();

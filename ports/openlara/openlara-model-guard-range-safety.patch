@@ -1,0 +1,144 @@
+diff --git a/src/mesh.h b/src/mesh.h
+index 19cb6e8..dc18697 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -597,15 +597,28 @@ struct MeshBuilder {
+                 Geometry &geom = models[i].geometry[transp];
+ 
+                 int blendMask = getBlendMask(transp);
++                bool forceOpaque = false;
++                TR::Entity::fixOpaque(model.type, forceOpaque);
++
++                bool guardModelTextures = false;
++                bool guardLaraHair = false;
++            #ifdef OPENLARA_FFP_WORLD_MIPS
++                guardModelTextures = !atlas->modelGuardMaterials.empty();
++                guardLaraHair = atlas->laraHairMaterials && transp == 0 &&
++                    (model.type == TR::Entity::LARA || model.type == TR::Entity::LARA_UZIS);
++                if ((guardModelTextures || guardLaraHair) &&
++                    !guardedModelRangesFit(model, geom, blendMask, forceOpaque, guardModelTextures, guardLaraHair)) {
++                    guardModelTextures = false;
++                    guardLaraHair = guardLaraHair &&
++                        guardedModelRangesFit(model, geom, blendMask, forceOpaque, false, true);
++                }
++            #endif
+ 
+                 for (int j = 0; j < model.mCount; j++) {
+                     #ifndef MERGE_MODELS
+                         models[i].parts[transp][j] = geom.count;
+                     #endif
+ 
+-                    bool forceOpaque = false;
+-                    TR::Entity::fixOpaque(model.type, forceOpaque);
+-
+                     int index = level->meshOffsets[model.mStart + j];
+                     if (index || model.mStart + j <= 0) {
+                         TR::Mesh &mesh = level->meshes[index];
+@@ -615,14 +628,13 @@ struct MeshBuilder {
+                         #ifndef MERGE_MODELS
+                             geom.getNextRange(vStartModel, iCount, 0xFFFF, 0xFFFF);
+                         #endif
+-                        bool guardLaraHair = false;
++                        bool guardHairJoint = false;
+                     #ifdef OPENLARA_FFP_WORLD_MIPS
+                         // The Uzi head is also swapped in during ordinary pistol fire.
+-                        guardLaraHair = j == Texture::LaraHairJoint &&
+-                                        (model.type == TR::Entity::LARA || model.type == TR::Entity::LARA_UZIS);
++                        guardHairJoint = guardLaraHair && j == Texture::LaraHairJoint;
+                     #endif
+                         buildMesh(geom, blendMask, mesh, level, indices, vertices, iCount, vCount, vStartModel, j,
+-                                  0, 0, 0, 0, COLOR_WHITE, false, forceOpaque, guardLaraHair);
++                                  0, 0, 0, 0, COLOR_WHITE, false, forceOpaque, guardHairJoint, guardModelTextures);
+                     }
+ 
+                     #ifndef MERGE_MODELS
+@@ -1476,23 +1488,53 @@ struct MeshBuilder {
+         }
+     }
+ 
+-    bool buildMesh(Geometry &geom, int blendMask, const TR::Mesh &mesh, TR::Level *level, Index *indices, Vertex *vertices, int &iCount, int &vCount, int vStart, int16 joint, int x, int y, int z, int dir, const Color32 &light, bool useRoomTex, bool forceOpaque, bool guardLaraHair = false) {
+-    #ifdef OPENLARA_FFP_WORLD_MIPS
+-        guardLaraHair = guardLaraHair && atlas->laraHairMaterials && blendMask == getBlendMask(0);
+-        if (guardLaraHair) {
+-            // Each guarded run may split a range. Check capacity before changing any.
+-            int ranges = 0, lastTile = -1;
++    static int meshTextureAttribute(const TR::Face &face, const TR::TextureInfo &texture, bool forceOpaque) {
++        return face.effects.additive ? 2 : (forceOpaque ? 0 : texture.attribute);
++    }
++
++#ifdef OPENLARA_FFP_WORLD_MIPS
++    TR::TextureInfo *guardedModelTexture(const TR::Face &face, bool guardModels, bool guardHair) {
++        if (guardHair) {
++            if (TR::TextureInfo *hair = atlas->getLaraHairTexture(face))
++                return hair;
++        }
++        return guardModels ? atlas->getGuardedModelTexture(face) : NULL;
++    }
++
++    bool guardedModelRangesFit(const TR::Model &model, const Geometry &geometry, int blendMask,
++                               bool forceOpaque, bool guardModels, bool guardHair) {
++        int ranges = 0;
++        for (int joint = 0; joint < model.mCount; ++joint) {
++            int index = level->meshOffsets[model.mStart + joint];
++            if (!index && model.mStart + joint > 0)
++                continue;
++
++            // The fixed-function builder opens a range for each joint, then drops it if empty.
++            if (ranges >= COUNT(geometry.ranges))
++                return false;
++
++            const TR::Mesh &mesh = level->meshes[index];
++            int lastTile = -1;
+             for (int i = 0; i < mesh.fCount; ++i) {
+                 const TR::Face &face = mesh.faces[i];
+-                const TR::TextureInfo *guarded = atlas->getLaraHairTexture(face);
+-                const int faceTile = guarded ? guarded->tile :
+-                                     face.colored ? whiteObject.tile : level->objectTextures[face.flags.texture].tile;
+-                ranges += lastTile != faceTile;
+-                lastTile = faceTile;
++                const TR::TextureInfo *material = guardedModelTexture(face, guardModels,
++                    guardHair && joint == Texture::LaraHairJoint);
++                if (!material)
++                    material = face.colored ? &whiteObject : &level->objectTextures[face.flags.texture];
++                if (!(blendMask & getBlendMask(meshTextureAttribute(face, *material, forceOpaque))))
++                    continue;
++                if (material->tile != lastTile) {
++                    if (++ranges > COUNT(geometry.ranges))
++                        return false;
++                    lastTile = material->tile;
++                }
+             }
+-            guardLaraHair = geom.count + ranges <= COUNT(geom.ranges);
+         }
+-    #endif
++        return true;
++    }
++#endif
++
++    bool buildMesh(Geometry &geom, int blendMask, const TR::Mesh &mesh, TR::Level *level, Index *indices, Vertex *vertices, int &iCount, int &vCount, int vStart, int16 joint, int x, int y, int z, int dir, const Color32 &light, bool useRoomTex, bool forceOpaque, bool guardLaraHair = false, bool guardModelTextures = false) {
+         bool isOpaque = true;
+ 
+         for (int j = 0; j < mesh.fCount; j++) {
+@@ -1503,19 +1545,12 @@ struct MeshBuilder {
+             //}
+             TR::TextureInfo *material = f.colored ? (useRoomTex ? &whiteRoom : &whiteObject) : &level->objectTextures[f.flags.texture];
+         #ifdef OPENLARA_FFP_WORLD_MIPS
+-            if (!useRoomTex) {
+-                TR::TextureInfo *guarded = guardLaraHair ? atlas->getLaraHairTexture(f) : NULL;
+-                if (!guarded) guarded = atlas->getGuardedModelTexture(f);
+-                if (guarded) material = guarded;
+-            }
++            if (TR::TextureInfo *guarded = guardedModelTexture(f, guardModelTextures, guardLaraHair))
++                material = guarded;
+         #endif
+             TR::TextureInfo &t = *material;
+ 
+-            int texAttrib = forceOpaque ? 0 : t.attribute;
+-
+-            if (f.effects.additive) {
+-                texAttrib = 2;
+-            }
++            int texAttrib = meshTextureAttribute(f, t, forceOpaque);
+ 
+             if (texAttrib != 0)
+                 isOpaque = false;

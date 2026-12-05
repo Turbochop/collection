@@ -11,6 +11,8 @@ D=${pnd_data:-$PWD}
 [ "${pnd_data_ok-1}" ] || exit 1
 # the desktop SDL reports: the largest picture the core shows
 export PND_MODE=1920x1080
+# Skip the HDMI auto low-latency query that can stall OpenLara startup.
+export PND_TV_GAME="${PND_TV_GAME:-0}"
 mkdir -p "$D/home"
 export HOME="$D/home"
 # GOG's music (the PC CD's tracks 2 to 10) as Pinedra Collection installed it until 0.20.0:
@@ -44,4 +46,11 @@ esac
 export OPENLARA_WORLD_MIPMAPS PND_MIPMAPS=0
 # The engine checks that the Caves and Lara assets match before using padded textures.
 export OPENLARA_RIDGE_GUARD=1 OPENLARA_LARA_HAIR_GUARD=1
+# Optional shadow dithering for Tomb Raider.
+if [ "${OPENLARA_SHADOW_DITHER+x}" != x ] &&
+   [ -z "${OPENLARA_PROFILE_DIR:-}" ] &&
+   grep -q '^enabled=1[[:space:]]*$' /media/fat/pinedra/settings/openlara-shadow-dither.cfg 2>/dev/null; then
+    OPENLARA_SHADOW_DITHER=1
+fi
+export OPENLARA_SHADOW_DITHER="${OPENLARA_SHADOW_DITHER:-0}"
 exec ./OpenLara -d "$D" -s "${pnd_w:-640}x${pnd_h:-480}" "$@"

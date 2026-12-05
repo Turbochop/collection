@@ -30,6 +30,13 @@ PATCHES=(
     openlara-lara-hair.patch
     openlara-crystal-mesh.patch
     openlara-lightning-flash.patch
+    openlara-damocles.patch
+    openlara-render-scene.patch
+    openlara-campaign-audit.patch
+    openlara-water-effects.patch
+    openlara-enemy-navigation.patch
+    openlara-shadow-dither.patch
+    openlara-model-guard-range-safety.patch
 )
 
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"

@@ -37,6 +37,7 @@ PATCHES=(
     openlara-enemy-navigation.patch
     openlara-shadow-dither.patch
     openlara-model-guard-range-safety.patch
+    openlara-npc-followup.patch
 )
 
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"

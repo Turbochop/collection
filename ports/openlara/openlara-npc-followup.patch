@@ -1,0 +1,584 @@
+diff --git a/src/enemy.h b/src/enemy.h
+index 1d10e3f..07c8a1f 100644
+--- a/src/enemy.h
++++ b/src/enemy.h
+@@ -58,6 +58,8 @@ struct Enemy : Character {
+     int   nextState;
+ 
+     uint16 targetBox;
++    uint16 failedChaseFrom = TR::NO_BOX;
++    uint16 failedChaseTo = TR::NO_BOX;
+     uint32 doorNavRevision;
+     vec3   waypoint;
+ 
+@@ -273,6 +275,10 @@ struct Enemy : Character {
+     }
+ 
+     void turn(bool tilt, float w) {
++        turnTo(waypoint, tilt, w);
++    }
++
++    void turnTo(const vec3 &point, bool tilt, float w) {
+         float speed = animation.getSpeed();
+ 
+         if (!target || speed == 0.0f || w == 0.0f) {
+@@ -280,7 +286,7 @@ struct Enemy : Character {
+             return;
+         }
+ 
+-        vec3  d = waypoint - pos;
++        vec3  d = point - pos;
+         float a = clampAngle(normalizeAngle(PIH - d.angleY() - angle.y));
+ 
+         w /= 30.0f;
+@@ -356,7 +362,7 @@ struct Enemy : Character {
+         return brave ? MOOD_STALK : mood;
+     }
+     
+-    bool think(bool fixedLogic) {
++    bool think(bool fixedLogic, bool hitRecently = false) {
+         thinkTime += Core::deltaTime;
+         if (thinkTime < 1.0f / 30.0f)
+             return false;
+@@ -380,18 +386,33 @@ struct Enemy : Character {
+         doorNavRevision = level->doorNavRevision;
+         const bool targetReachable = canEnterBox(target->box);
+         const bool inZone = zone == target->zone;
++        const bool rex = getEntity().type == TR::Entity::ENEMY_REX;
++        const bool wasEscaping = mood == MOOD_ESCAPE;
++        if (rex && (navChanged || zoneOld != zone || failedChaseFrom != this->box || failedChaseTo != target->box))
++            failedChaseFrom = failedChaseTo = TR::NO_BOX;
++        const bool rexPatrol = rex && (!targetReachable || failedChaseTo != TR::NO_BOX);
+ 
+         if (!canEnterBox(targetBox) || (targetBox == target->box && !targetReachable))
+             targetBox = TR::NO_BOX;
+ 
+     // update mood
+         if (mood != MOOD_ATTACK && targetBox != TR::NO_BOX && !checkBox(targetBox)) {
+-            if (!inZone)
++            if (!inZone && !(rex && wasEscaping))
+                 mood = MOOD_SLEEP;
+             targetBox = TR::NO_BOX;
+         }
+ 
+-        mood = target->health <= 0 ? MOOD_SLEEP : (ai == AI_FIXED ? getMoodFixed() : getMoodRandom());
++        if (rexPatrol) {
++            // A hit can start an escape after Rex has given up the chase.
++            const bool escape = !targetDead && (wasEscaping ||
++                (hitRecently && (mood == MOOD_SLEEP || mood == MOOD_STALK)));
++            const Mood newMood = escape ? MOOD_ESCAPE : MOOD_SLEEP;
++            if (mood != newMood || targetBox == this->box)
++                targetBox = TR::NO_BOX;
++            mood = newMood;
++        } else {
++            mood = target->health <= 0 ? MOOD_SLEEP : (ai == AI_FIXED ? getMoodFixed() : getMoodRandom());
++        }
+         if (mood == MOOD_ESCAPE && targetBox == target->box)
+             targetBox = TR::NO_BOX;
+ 
+@@ -401,7 +422,7 @@ struct Enemy : Character {
+         switch (mood) {
+             case MOOD_SLEEP :
+                 if (targetBox == TR::NO_BOX && checkBox(box = getRandomZoneBox())) {
+-                    if (isStalkBox(box))
++                    if (!rexPatrol && isStalkBox(box))
+                         mood = MOOD_STALK;
+                     gotoBox(box);
+                 }
+@@ -425,10 +446,10 @@ struct Enemy : Character {
+                 break;
+             case MOOD_ESCAPE :
+                 if (targetBox == TR::NO_BOX && checkBox(box = getRandomZoneBox())) {
+-                    if (isEscapeBox(box))
++                    if (isEscapeBox(box, rex))
+                         gotoBox(box);
+                     else
+-                        if (inZone && isStalkBox(box)) {
++                        if (!rexPatrol && inZone && isStalkBox(box)) {
+                             mood = MOOD_STALK;
+                             gotoBox(box);
+                         }                    
+@@ -436,7 +457,7 @@ struct Enemy : Character {
+                 break;
+         }
+ 
+-        if (targetBox == TR::NO_BOX && targetReachable && mood != MOOD_ESCAPE)
++        if (targetBox == TR::NO_BOX && targetReachable && !rexPatrol && mood != MOOD_ESCAPE)
+             gotoBox(target->box);
+ 
+         const bool onPath = path &&
+@@ -450,6 +471,12 @@ struct Enemy : Character {
+             if (findPath(stepHeight, dropHeight, getEntity().isBigEnemy())) {
+                 nextWaypoint();
+             } else {
++                if (rex && mood == MOOD_ATTACK) {
++                    // Try the chase again when either actor changes box or the route changes.
++                    failedChaseFrom = this->box;
++                    failedChaseTo = targetBox;
++                    mood = wasEscaping ? MOOD_ESCAPE : MOOD_SLEEP;
++                }
+                 targetBox = TR::NO_BOX;
+                 waypoint = pos;
+             }
+@@ -481,7 +508,7 @@ struct Enemy : Character {
+ 
+     void nextWaypoint() {
+         const bool hasNext = path->getNextPoint(level, waypoint);
+-        if (hasNext && directGroundChase()) {
++        if (hasNext && getEntity().type == TR::Entity::ENEMY_BEAR && directGroundChase()) {
+             waypoint = target->pos;
+             return;
+         }
+@@ -578,14 +605,15 @@ struct Enemy : Character {
+         return true;
+     }
+ 
+-    bool isEscapeBox(int box) {
++    bool isEscapeBox(int box, bool allowAxial) {
+         TR::Box    &b = game->getLevel()->boxes[box];
+ 
+         int x = (b.minX + b.maxX) / 2 - int(target->pos.x);
+-        if (abs(x) < ESCAPE_BOX) return false;
+-
+         int z = (b.minZ + b.maxZ) / 2 - int(target->pos.z);
+-        if (abs(z) < ESCAPE_BOX) return false;
++        const bool nearX = abs(x) < ESCAPE_BOX;
++        const bool nearZ = abs(z) < ESCAPE_BOX;
++        if (allowAxial ? (nearX && nearZ) : (nearX || nearZ))
++            return false;
+ 
+         return !((pos.x > target->pos.x) ^ (x > 0)) || !((pos.z > target->pos.z) ^ (z > 0));
+     }
+@@ -1680,6 +1708,7 @@ struct Bear : Enemy {
+ struct Bat : Enemy {
+ 
+     enum {
++        ANIM_FALL  = 3,
+         ANIM_DEATH = 4,
+     };
+ 
+@@ -1688,7 +1717,7 @@ struct Bat : Enemy {
+         STATE_AWAKE,
+         STATE_FLY,
+         STATE_ATTACK,
+-        STATE_CIRCLING,
++        STATE_FALL,
+         STATE_DEATH,
+     };
+ 
+@@ -1729,11 +1758,46 @@ struct Bat : Enemy {
+         return state;
+     }
+ 
++    virtual void setSaveData(const SaveEntity &data) {
++        Enemy::setSaveData(data);
++        if (level->version == TR::VER_TR1_PC && health <= 0.0f && state == STATE_FALL)
++            animation.framePrev = animation.frameIndex;
++    }
++
+     virtual int getStateDeath() {
++        if (level->version != TR::VER_TR1_PC)
++            return state == STATE_DEATH ? state : animation.setAnim(ANIM_DEATH);
++
++        TR::Level::FloorInfo floor;
++        getFloorInfo(getRoomIndex(), pos, floor);
++        if (pos.y < floor.floor) {
++            if (state != STATE_FALL) {
++                velocity = vec3(0.0f);
++                return animation.setAnim(ANIM_FALL);
++            }
++            // The authored fall loops through its death sound. Hold the last pose
++            // if the bat is still airborne after one cycle.
++            if (animation.frameIndex + 1 >= animation.framesCount)
++                animation.dir = 0.0f;
++            return state;
++        }
++
++        pos.y = floor.floor;
++        // A fall that finishes in less than a frame still plays its authored cue.
++        if (state == STATE_FALL && animation.frameIndex == 0)
++            return state;
+         return state == STATE_DEATH ? state : animation.setAnim(ANIM_DEATH);
+     }
+ 
+     virtual void updatePosition() {
++        if (health <= 0.0f && level->version == TR::VER_TR1_PC) {
++            if (state == STATE_FALL)
++                Enemy::updatePosition();
++            else
++                velocity = vec3(0.0f);
++            return;
++        }
++
+         turn(state == STATE_FLY || state == STATE_ATTACK, BAT_TURN_SPEED);
+ 
+         if (!target)
+@@ -1786,60 +1850,105 @@ struct Rex : Enemy {
+         STATE_FATAL,
+     };
+ 
+-    Rex(IGame *game, int entity) : Enemy(game, entity, 100, 341, 2000.0f, 1.0f) {
++    vec3 steering;
++    bool atChaseLimit = false;
++    bool hitRecently = false;
++    Mood routeMood = MOOD_SLEEP;
++    uint16 routeGoal = TR::NO_BOX;
++    uint16 rejectedRouteGoal = TR::NO_BOX;
++    uint16 routeBoxes[8];
++    unsigned routeVisits = 0;
++    uint32 routeRevision = 0;
++
++    Rex(IGame *game, int entity) : Enemy(game, entity, 100, 341, 2000.0f, 1.0f), steering(pos) {
+         ai         = AI_FIXED;
+         jointChest = 10;
+         jointHead  = 12;    
+         nextState  = STATE_NONE;
+     }
+ 
++    virtual void hit(float damage, Controller *enemy = NULL, TR::HitType hitType = TR::HIT_DEFAULT) {
++        Enemy::hit(damage, enemy, hitType);
++        if (damage > 0.0f && enemy && enemy->getEntity().isLara())
++            hitRecently = true;
++    }
++
++    virtual void setSaveData(const SaveEntity &data) {
++        Enemy::setSaveData(data);
++        hitRecently = false;
++    }
++
+     virtual int getStateGround() {
+         if (!flags.active)
+             return state;
+ 
+-        if (!think(true))
++        if (!think(true, hitRecently))
+             return state;
++        hitRecently = false;
+ 
+         if (nextState == state)
+             nextState = STATE_NONE;
+ 
+-        if (targetDead) {
++        checkRouteProgress();
++
++        // Keep the route's crossing point intact when a clear sight line lets us steer directly.
++        steering = path && box != targetBox && directGroundChase() ? target->pos : waypoint;
++        atChaseLimit = reachedClippedTarget();
++
++        if (targetDead)
+             return (state == STATE_STOP || state == STATE_WALK) ? STATE_WALK : STATE_STOP;
+-            if (state != STATE_STOP) return STATE_STOP;
+-            return STATE_WALK;
+-        }
+ 
++        if (isRoaming() && !path)
++            return STATE_STOP;
++
++        const bool canAttack = targetCanAttack && mood != MOOD_ESCAPE;
+         int mask = collide(target);
++        if (atChaseLimit && (state == STATE_STOP || state == STATE_WALK || state == STATE_RUN)) {
++            if (state == STATE_STOP && canAttack && targetDist < REX_DIST_BITE)
++                return STATE_BITE;
++            if (mask)
++                target->hit(state == STATE_RUN ? REX_DAMAGE_RUN : REX_DAMAGE_WALK, this);
++            return STATE_STOP;
++        }
+ 
+         // if Lara is behind and watching Rex we need to rotate
+         bool walk = targetFromView && !targetInView && mood != MOOD_ESCAPE;
+-        if (!walk && targetCanAttack && targetDist > REX_DIST_BITE && targetDist < REX_DIST_BITE_MAX)
++        if (!walk && canAttack && targetDist > REX_DIST_BITE && targetDist < REX_DIST_BITE_MAX)
+             walk = true;
+ 
+         switch (state) {
+             case STATE_STOP : 
+                 if (nextState != STATE_NONE)                        return nextState;
+-                if (targetCanAttack && targetDist < REX_DIST_BITE)  return STATE_BITE;
++                if (canAttack && targetDist < REX_DIST_BITE)  return STATE_BITE;
+                 if (mood == MOOD_SLEEP || walk)                     return STATE_WALK;
+                 return STATE_RUN;
+             case STATE_WALK :
+                 if (mask) target->hit(REX_DAMAGE_WALK, this);
+-                if (mood != MOOD_SLEEP || !walk)    return STATE_STOP;
+-                if (targetInView && randf() < 0.015f) {
++                // Finish the patrol stride or turn before picking a new gait.
++                if (nextState != STATE_NONE || (mood != MOOD_SLEEP && !(walk && !targetInView)))
++                    return STATE_STOP;
++                if (mood == MOOD_SLEEP && walk && targetInView && randf() < 0.015f) {
+                     nextState = STATE_BAWL;
+                     return STATE_STOP;
+                 }
+                 break;
+             case STATE_RUN :
+                 if (mask) target->hit(REX_DAMAGE_RUN, this);
+-                if ((targetCanAttack && targetDist < REX_DIST_WALK) || walk)
++                // Keep the stop queued until the run animation can transition.
++                if (nextState != STATE_NONE)
++                    return STATE_STOP;
++                if ((canAttack && targetDist < REX_DIST_WALK) || walk) {
++                    nextState = STATE_STOP;
+                     return STATE_STOP;
++                }
+                 if (targetInView && mood != MOOD_ESCAPE && randf() < 0.015f) {
+                     nextState = STATE_BAWL;
+                     return STATE_STOP;
+                 }
+-                if (mood == MOOD_SLEEP)
++                if (mood == MOOD_SLEEP) {
++                    nextState = STATE_STOP;
+                     return STATE_STOP;
++                }
+                 break;
+             case STATE_BITE :
+                 if (mask & HIT_MASK) {
+@@ -1853,6 +1962,72 @@ struct Rex : Enemy {
+         return state;
+     }
+ 
++    bool isRoaming() const {
++        return mood == MOOD_SLEEP || mood == MOOD_ESCAPE;
++    }
++
++    void checkRouteProgress() {
++        if (!isRoaming() || routeMood != mood || routeRevision != level->doorNavRevision) {
++            routeMood = mood;
++            routeRevision = level->doorNavRevision;
++            routeGoal = rejectedRouteGoal = TR::NO_BOX;
++            routeVisits = 0;
++        }
++        if (!isRoaming())
++            return;
++
++        if (box == routeGoal)
++            rejectedRouteGoal = TR::NO_BOX;
++        if (!path)
++            return;
++
++        if (targetBox != routeGoal) {
++            routeGoal = targetBox;
++            routeVisits = 0;
++        }
++        if (targetBox == rejectedRouteGoal) {
++            dropRoute();
++            return;
++        }
++
++        const unsigned capacity = COUNT(routeBoxes);
++        if (routeVisits && routeBoxes[(routeVisits - 1) % capacity] == box)
++            return;
++
++        // Some authored boxes overlap a wall or a different corridor. Re-entering
++        // a visited box on one goal means the route is sending Rex back.
++        const unsigned count = min(routeVisits, capacity);
++        for (unsigned i = 0; i < count; ++i) {
++            if (routeBoxes[i] == box) {
++                rejectedRouteGoal = targetBox;
++                dropRoute();
++                return;
++            }
++        }
++        routeBoxes[routeVisits++ % capacity] = box;
++    }
++
++    void dropRoute() {
++        targetBox = routeGoal = TR::NO_BOX;
++        routeVisits = 0;
++        delete path;
++        path = NULL;
++        waypoint = pos;
++    }
++
++    bool reachedClippedTarget() {
++        if (mood != MOOD_ATTACK || !path || box != targetBox || targetBox != target->box ||
++            fabsf(target->pos.y - pos.y) > stepHeight)
++            return false;
++
++        // Lara can stand closer to a box edge than Rex's larger collision radius allows.
++        vec3 approach = target->pos;
++        clipByBox(approach);
++        if (approach.x == target->pos.x && approach.z == target->pos.z)
++            return false;
++        return SQR(approach.x - pos.x) + SQR(approach.z - pos.z) <= SQR(16.0f);
++    }
++
+     virtual int getStateDeath() {
+         return state == STATE_STOP ? STATE_DEATH : STATE_STOP;
+     }
+@@ -1864,7 +2039,16 @@ struct Rex : Enemy {
+             return;
+         }
+ 
+-        turn(state == STATE_RUN || state == STATE_WALK, state == STATE_RUN ? REX_TURN_FAST : REX_TURN_SLOW);
++        if ((isRoaming() && !path) || (stand == STAND_GROUND && atChaseLimit)) {
++            velocity.x = velocity.z = 0.0f;
++            turn(false, 0.0f);
++        } else {
++            const float previousYaw = angle.y;
++            turnTo(steering, state == STATE_RUN || state == STATE_WALK,
++                   state == STATE_RUN ? REX_TURN_FAST : REX_TURN_SLOW);
++            if (stand == STAND_GROUND && previousYaw != angle.y)
++                velocity = velocity.rotateY(previousYaw - angle.y);
++        }
+ 
+         Enemy::updatePosition();
+         setOverrides(true, jointChest, jointHead);
+@@ -2154,6 +2338,7 @@ struct Mutant : Enemy {
+                     case MOOD_ESCAPE :
+                         return STATE_STOP;
+                 }
++                break;
+             case STATE_ATTACK_1 :
+             case STATE_ATTACK_2 :
+             case STATE_ATTACK_3 :
+@@ -2722,7 +2907,25 @@ struct Human : Enemy {
+     bool doShot(float damage, const vec3 &muzzleOffset) {
+         game->addMuzzleFlash(this, jointGun, muzzleOffset, -1);
+ 
+-        if (targetDist < HUMAN_DIST_SHOT && randf() < ((HUMAN_DIST_SHOT - targetDist) / HUMAN_DIST_SHOT - 0.25f)) {
++        const bool hit = targetDist < HUMAN_DIST_SHOT &&
++                         randf() < ((HUMAN_DIST_SHOT - targetDist) / HUMAN_DIST_SHOT - 0.25f);
++        TR::Location from, impact;
++        from.room = getRoomIndex();
++        from.pos = getJoint(jointGun) * muzzleOffset;
++        level->getSector(from.room, from.pos);
++        impact.room = from.room;
++        impact.pos = target->pos;
++        if (target->stand != STAND_UNDERWATER && target->stand != STAND_ONWATER)
++            impact.pos.y -= 768.0f;
++
++        // The target can move behind cover while the firing animation starts.
++        if (!trace(from, impact)) {
++            game->addEntity(TR::Entity::RICOCHET, impact.room, impact.pos);
++            game->playSound(TR::SND_RICOCHET, impact.pos, Sound::PAN);
++            return false;
++        }
++
++        if (hit) {
+             bite(-1, vec3(0.0f), damage);
+             game->addEntity(TR::Entity::BLOOD, target->getRoomIndex(), target->getJoint(rand() % target->getModel()->mCount).pos);
+             game->playSound(target->stand == STAND_UNDERWATER ? TR::SND_HIT_UNDERWATER : TR::SND_HIT, target->pos, Sound::PAN);
+@@ -3211,13 +3414,27 @@ struct SkaterBoy : Human {
+         return state;
+     }
+ 
+-    virtual void update() {
+-        Human::update();
+-        board->pos   = pos;
+-        board->angle = angle;
++    void syncBoard() {
++        board->pos       = pos;
++        board->angle     = angle;
++        board->roomIndex = getRoomIndex();
+         if (board->animation.index != animation.index)
+             board->animation.setAnim(animation.index);
+-        board->animation.time = animation.time - Core::deltaTime;
++        board->animation.time = animation.time;
++    }
++
++    virtual void setSaveData(const SaveEntity &data) {
++        Human::setSaveData(data);
++        board->animation.setAnim(animation.index, -animation.frameIndex);
++        syncBoard();
++        if (health > 0.0f)
++            board->activate();
++    }
++
++    virtual void update() {
++        Human::update();
++        syncBoard();
++        board->animation.time -= Core::deltaTime;
+     }
+ 
+     virtual void deactivate(bool removeFromList) {
+@@ -3425,7 +3642,7 @@ struct Natla : Human {
+             return state;
+ 
+         timer += Core::deltaTime;
+-        bool canShot = target && target->health > 0.0f && targetIsVisible(HUMAN_DIST_SHOT);
++        bool canShot = target && target->health > 0.0f && fabsf(targetAngle) < NATLA_FIRE_ANGLE && targetIsVisible(HUMAN_DIST_SHOT);
+ 
+         if (canShot && state == STATE_FLY && flying && random15() < 256)
+             flags.unused &= ~FLAG_FLY;
+diff --git a/src/lara.h b/src/lara.h
+index d8d8633..528a81c 100644
+--- a/src/lara.h
++++ b/src/lara.h
+@@ -735,12 +735,21 @@ struct Lara : Character {
+         if (itemHolster != TR::Entity::NONE)
+             meshSwap(1, level->extra.weapons[itemHolster], JOINT_MASK_LEG_L1 | JOINT_MASK_LEG_R1);
+ 
+-        if (getRoom().flags.water) {
+-            stand = STAND_UNDERWATER;
+-            if (state == STATE_SURF_TREAD || state == STATE_SURF_SWIM || state == STATE_SURF_BACK || state == STATE_SURF_LEFT || state == STATE_SURF_RIGHT)
+-                stand = STAND_ONWATER;
+-        } else
+-            stand = STAND_AIR;
++    }
++
++    void restoreCheckpointNavigation() {
++        if (!level->isHome()) {
++            if (getRoom().flags.water) {
++                stand = STAND_UNDERWATER;
++                if (state == STATE_SURF_TREAD || state == STATE_SURF_SWIM || state == STATE_SURF_BACK || state == STATE_SURF_LEFT || state == STATE_SURF_RIGHT)
++                    stand = STAND_ONWATER;
++            } else {
++                stand = STAND_AIR;
++            }
++        }
++
++        if (!level->isCutsceneLevel() && !updateZone())
++            box = zone = TR::NO_BOX;
+     }
+ 
+     int getRoomByPos(const vec3 &pos) {
+diff --git a/src/level.h b/src/level.h
+index 37123ca..c55646c 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -192,7 +192,11 @@ struct Level : IGame {
+ 
+             *entitiesCount = 0;
+             for (int i = 0; i < level.entitiesCount; i++) {
+-                Controller *controller = (Controller*)level.entities[i].controller;
++                const TR::Entity &item = level.entities[i];
++                // Skater Boy recreates his runtime board.
++                if (i >= level.entitiesBaseCount && item.type == TR::Entity::ENEMY_SKATEBOARD)
++                    continue;
++                Controller *controller = (Controller*)item.controller;
+                 SaveEntity *entity = (SaveEntity*)ptr;
+                 if (!controller || !controller->getSaveData(*entity)) continue;
+                 ptr += (sizeof(SaveEntity) - sizeof(SaveEntity::Extra)) + entity->extraSize;
+@@ -240,6 +244,10 @@ struct Level : IGame {
+ 
+             for (int i = 0; i < entitiesCount; i++) {
+                 SaveEntity *entity = (SaveEntity*)ptr;
++                ptr += (sizeof(SaveEntity) - sizeof(SaveEntity::Extra)) + entity->extraSize;
++                // Older checkpoints also stored the board remade by Skater Boy.
++                if (i >= level.entitiesBaseCount && entity->type == TR::Entity::ENEMY_SKATEBOARD)
++                    continue;
+ 
+                 Controller *controller;
+                 if (i >= level.entitiesBaseCount)
+@@ -258,8 +266,6 @@ struct Level : IGame {
+                     if (lara->camera)
+                         lara->camera->reset();
+                 }
+-
+-                ptr += (sizeof(SaveEntity) - sizeof(SaveEntity::Extra)) + entity->extraSize;
+             }
+ 
+             if (level.state.flags.flipped) {
+@@ -267,6 +273,13 @@ struct Level : IGame {
+                 level.state.flags.flipped = true;
+             }
+ 
++            // Derive navigation from the restored pose and final room layout before AI runs.
++            for (int i = 0; i < level.entitiesCount; i++) {
++                const TR::Entity &entity = level.entities[i];
++                if (entity.controller && entity.isLara())
++                    static_cast<Lara *>(entity.controller)->restoreCheckpointNavigation();
++            }
++
+             uint8 track = level.state.flags.track;
+             level.state.flags.track = 0;
+             playTrack(track);

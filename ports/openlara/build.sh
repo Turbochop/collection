@@ -39,6 +39,7 @@ PATCHES=(
     openlara-model-guard-range-safety.patch
     openlara-npc-followup.patch
     openlara-shimmy.patch
+    openlara-glyph-texel-centers.patch
 )
 
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"

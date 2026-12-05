@@ -1,0 +1,31 @@
+diff --git a/src/level.h b/src/level.h
+index c55646c..1eb7cfc 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -2073,6 +2073,10 @@ struct Level : IGame {
+             t.texCoordAtlas[3].y += 64;
+         }
+ 
++    #ifdef _GAPI_GL
++        const TR::SpriteSequence *glyphs = level.extra.glyphs >= 0 && level.extra.glyphs < level.spriteSequencesCount
++            ? &level.spriteSequences[level.extra.glyphs] : NULL;
++    #endif
+         for (int i = 0; i < level.spriteTexturesCount; i++) {
+             TR::TextureInfo &t = level.spriteTextures[i];
+ 
+@@ -2080,6 +2084,15 @@ struct Level : IGame {
+             t.texCoordAtlas[0].y <<= 7;
+             t.texCoordAtlas[1].x <<= 7;
+             t.texCoordAtlas[1].y <<= 7;
++        #ifdef _GAPI_GL
++            if (glyphs && i >= glyphs->sStart && i < glyphs->sStart + glyphs->sCount) {
++                // Keep linear font sampling inside the glyph on the shared tile.
++                t.texCoordAtlas[0].x += 64;
++                t.texCoordAtlas[0].y += 64;
++                t.texCoordAtlas[1].x += 64;
++                t.texCoordAtlas[1].y += 64;
++            }
++        #endif
+             /*
+             t.texCoord[0].x += 16;
+             t.texCoord[0].y += 16;

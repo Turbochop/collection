@@ -1,0 +1,58 @@
+diff --git a/src/objects.h b/src/objects.h
+index b09a97afcd5ff7aa34f642e99dc148930cf6b474..6ca6987b0c68475015ce56ad4c503c80c85bf4f3 100644
+--- a/src/objects.h
++++ b/src/objects.h
+@@ -1152,10 +1152,33 @@ struct TrapSword : Controller {
+         rot = (randf() * 2.0f - 1.0f) * PI;
+     }
+ 
++    virtual void setSaveData(const SaveEntity &data) {
++        Controller::setSaveData(data);
++        dir = vec3(0.0f);
++        // Older checkpoints left a landed sword inactive without recording that it was spent.
++        if (flags.state == TR::Entity::asNone && pos.y != float(getEntity().y)) {
++            flags.once = true;
++            updateRoom();
++        }
++    }
++
++    void finishDrop() {
++        flags.once = true; // The key can keep evaluating its pickup trigger after collection.
++        dir = vec3(0.0f);
++        deactivate(true);
++    }
++
+     virtual void update() {
+-        TR::Level::FloorInfo info;
+-        getFloorInfo(getRoomIndex(), pos, info);
++        if (dir.y == 0.0f) {
++            TR::Level::FloorInfo info;
++            getFloorInfo(getRoomIndex(), pos, info);
++            if (pos.y == info.floor) {
++                finishDrop();
++                return;
++            }
++        }
+ 
++        angle.y += rot * Core::deltaTime; // Spin as soon as the pickup arms the sword.
+         Controller *lara = game->getLara(pos);
+ 
+         if (dir.y == 0.0f) {
+@@ -1166,13 +1189,15 @@ struct TrapSword : Controller {
+             } else
+                 dir.y = 0.0f;
+         } else {
+-            angle.y += rot * Core::deltaTime;
+             applyGravity(dir.y);
+             pos += dir * (30.0f * Core::deltaTime);
++            updateRoom();
++            TR::Level::FloorInfo info;
++            getFloorInfo(getRoomIndex(), pos, info);
+             if (pos.y > info.floor) {
+                 pos.y = info.floor;
+                 game->playSound(TR::SND_SWORD, pos, Sound::PAN);
+-                deactivate(true);
++                finishDrop();
+             }
+ 
+             if (collide(lara))

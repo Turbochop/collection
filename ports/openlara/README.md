@@ -55,12 +55,33 @@ movement and creature sounds. Save crystals and the Midas sequence use six small
 The reflection draw submits ordinary 2D texture coordinates to use Pinedra's fast vertex path.
 
 The optional `OPENLARA_CRYSTAL_REFLECTION=cube4` mode uses a lower-detail save crystal reflection.
-The original reflection mode is the default.
+The original reflection mode is the default. Very small projected crystals use a simpler draw.
 
 Direct player-two input is opt-in. Set `PND_OPENLARA_P2_NAME` to the device name to try the tested
 8BitDo M30 in Microsoft HID mode. On Linux, input-device notifications trigger discovery for this
 opt-in path. Player one uses the normal SDL bridge. Use a fresh build directory when switching
 between different versions of the follow-up patch.
+
+## TR1 campaign follow-up
+
+- Restores hanging sword rotation and limits Damocles hit checks to the blade's drop path.
+- Corrects room and prop shading, muzzle flashes on doors and textured models, and filtering seams on
+  matching TR1 PC model materials. Geometry that would exceed the draw-range limit uses the
+  original material mapping. Restores selected bat, room-flip and trap audio cues.
+- Improves navigation for several TR1 enemies at walls and doors, Pierre's retreat, and crocodile
+  floor clearance. Covers wet and dry transitions for rats.
+- Adds waterline distortion across wet and dry room boundaries and projects animated caustics onto
+  submerged geometry and models. Set `OPENLARA_WATERLINE_BEND=0` to disable the geometry bend.
+- Distance-based crystal simplification and opaque room range culling reduce submission overhead.
+  To try the measured room culling modes when starting the port from a shell, use
+  `OPENLARA_AUDIT_CULL_ROOM_RANGES=trim` and `OPENLARA_AUDIT_UNION_COVERED_OPAQUE=1`.
+- The launcher skips the HDMI auto low-latency query by default. Set `PND_TV_GAME=1` in the launch
+  environment to request it.
+
+Shadow dithering is optional. Put `enabled=1` in
+`/media/fat/pinedra/settings/openlara-shadow-dither.cfg` and relaunch Tomb Raider. Set `enabled=0` to turn
+it off. An explicit `OPENLARA_SHADOW_DITHER` value in the launch environment takes precedence. Dithering
+runs before the HUD and leaves average scene brightness unchanged in the measured fixed view.
 
 ## On the MiSTer
 

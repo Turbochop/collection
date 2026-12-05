@@ -1,0 +1,408 @@
+diff --git a/src/controller.h b/src/controller.h
+index 390842817d527e61c8f2cdd058a74cc626cfca83..1952f5836262774d859d1e649b908cdc3dbb3b01 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -1530,6 +1530,7 @@ struct Controller {
+         int16 waterRoom = TR::NO_ROOM;
+         int instanceShade = -1;
+         bool worldPickup = false;
++        bool useRoomAmbient = false;
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+         const TR::Entity &entity = getEntity();
+         if (Core::pass == Core::passCompose && (level->version & TR::VER_TR1) && entity.isLara())
+@@ -1538,6 +1539,7 @@ struct Controller {
+             type == Shader::ENTITY && !entity.isLara() && entity.type != TR::Entity::CRYSTAL) {
+             instanceShade = entity.intensity;
+             worldPickup = entity.isPickup();
++            useRoomAmbient = instanceShade == -1 && !worldPickup && entity.type != TR::Entity::MIDAS_HAND;
+         }
+     #endif
+ 
+@@ -1563,11 +1565,11 @@ struct Controller {
+ 
+             // render
+                 Core::setBasis(joints, model->mCount);
+-                mesh->renderModel(layers[i].model, caustics, false, tintWaterHeight, waterRoom, instanceShade, worldPickup);
++                mesh->renderModel(layers[i].model, caustics, false, tintWaterHeight, waterRoom, instanceShade, worldPickup, useRoomAmbient);
+             }
+         } else {
+             Core::setBasis(joints, model->mCount);
+-            mesh->renderModel(model->index, caustics, false, tintWaterHeight, waterRoom, instanceShade, worldPickup);
++            mesh->renderModel(model->index, caustics, false, tintWaterHeight, waterRoom, instanceShade, worldPickup, useRoomAmbient);
+         }
+     }
+ 
+diff --git a/src/ffp_model_lighting.h b/src/ffp_model_lighting.h
+index 533a709b112106d82ae7c89637eac0147ff6d25b..f1fdc11bc39c938e8280796249396c3d6ef2d05f 100644
+--- a/src/ffp_model_lighting.h
++++ b/src/ffp_model_lighting.h
+@@ -13,6 +13,7 @@ namespace FFPModelLighting {
+     struct Range {
+         MeshRange meshRange;
+         std::vector<Index> indices;
++        std::vector<vec3> faceNormals;
+         std::map<int, std::vector<ubyte4> > colors;
+         int vertexCount = 0;
+         bool allBaked = false;
+@@ -36,6 +37,23 @@ namespace FFPModelLighting {
+                 allBaked &= vertices[i].normal.w < 0;
+             checked = true;
+         }
++
++        void prepareFaceNormals(const Vertex *vertices) {
++            faceNormals.assign(vertexCount, vec3(0.0f));
++            // The mesh builder emits separate corners per face. Use the first
++            // submitted winding, including when a face also draws in reverse.
++            for (size_t i = 0; i < indices.size(); i += 3) {
++                const vec3 a = vertices[indices[i + 0]].coord;
++                const vec3 b = vertices[indices[i + 1]].coord;
++                const vec3 c = vertices[indices[i + 2]].coord;
++                const vec3 normal = (c - a).cross(b - a).normal();
++                for (size_t j = i; j < i + 3; ++j) {
++                    vec3 &corner = faceNormals[indices[j]];
++                    if (corner.length2() == 0.0f)
++                        corner = normal;
++                }
++            }
++        }
+     };
+ 
+     struct Cache {
+@@ -68,16 +86,22 @@ namespace FFPModelLighting {
+             return mask;
+         }
+ 
+-        static ubyte4 dynamicColor(const Vertex &vertex, int value, const vec3 *tint, uint32 lights) {
++        static ubyte4 dynamicColor(const Vertex &vertex, const vec3 *faceNormal, int value,
++                                   const vec3 *tint, uint32 lights, uint32 muzzleLights) {
+             const vec3 world = Core::mModel * vec3(vertex.coord.x, vertex.coord.y, vertex.coord.z);
+             const vec3 rawNormal = vec3(vertex.normal.x, vertex.normal.y, vertex.normal.z) * (1.0f / 32767.0f);
+             const vec3 normal = (Core::mModel * vec4(rawNormal, 0.0f)).xyz();
++            const vec3 muzzleNormal = faceNormal && faceNormal->length2() > 0.0f
++                ? (Core::mModel * vec4(*faceNormal, 0.0f)).xyz() : normal;
+             vec3 light(0.0f);
+             for (int slot = 0; slot < MAX_LIGHTS; ++slot) {
+-                if (lights & (1u << slot)) {
++                const uint32 bit = 1u << slot;
++                if (lights & bit) {
+                     const vec4 &source = Core::lightColor[slot];
+                     const vec3 direction = Core::lightPos[slot].xyz() - world;
+-                    light += source.xyz() * FFPWorldLighting::pointWeight(direction, normal, source.w, false);
++                    const bool muzzle = (muzzleLights & bit) != 0;
++                    light += source.xyz() * FFPWorldLighting::pointWeight(direction, muzzle ? muzzleNormal : normal,
++                                                                         source.w, muzzle);
+                 }
+             }
+             const ubyte4 base = color(vertex, value, NULL);
+@@ -102,9 +126,14 @@ namespace FFPModelLighting {
+ 
+             const Vertex *vertices = mesh.vBuffer + packed.meshRange.vStart;
+             if (lights) {
++                const uint32 muzzleLights = lights & Core::muzzleLightMask;
++                if (muzzleLights && packed.faceNormals.empty())
++                    packed.prepareFaceNormals(vertices);
++                const vec3 *faceNormals = muzzleLights ? packed.faceNormals.data() : NULL;
+                 dynamicColors.resize(packed.vertexCount);
+                 for (int i = 0; i < packed.vertexCount; ++i)
+-                    dynamicColors[i] = dynamicColor(vertices[i], shade(vertices[i], instanceShade, true), tint, lights);
++                    dynamicColors[i] = dynamicColor(vertices[i], faceNormals ? faceNormals + i : NULL,
++                                                    shade(vertices[i], instanceShade, true), tint, lights, muzzleLights);
+ 
+                 glPushAttrib(GL_LIGHTING_BIT);
+                 glDisable(GL_LIGHTING);
+diff --git a/src/gapi/gl.h b/src/gapi/gl.h
+index a079827700a8aef4aa4ac582aa07d065c42ed5fd..7b75c388c1b2411bbe76524f187b45eae6e62f49 100644
+--- a/src/gapi/gl.h
++++ b/src/gapi/gl.h
+@@ -1864,6 +1864,30 @@ namespace GAPI {
+ 
+     void updateLights(vec4 *lightPos, vec4 *lightColor, int count) {
+     #ifdef FFP
++    #ifdef _SDL2_OPENGL
++        static const bool skipIdleLights = []() {
++            const char *value = getenv("OPENLARA_AUDIT_SKIP_IDLE_LIGHTS");
++            return value && strcmp(value, "1") == 0;
++        }();
++
++        if (skipIdleLights) {
++            int active = 0;
++            while (active < count && lightColor[active].w == 1.0f)
++                ++active;
++            if (active == count) {
++                // Preserve the stock matrix mode and disables. With lighting off,
++                // ambient and light positions are irrelevant until the next lit draw,
++                // which uploads both through the normal path.
++                glMatrixMode(GL_MODELVIEW);
++                for (int i = 0; i < count; ++i)
++                    glDisable(GL_LIGHT0 + i);
++                glDisable(GL_COLOR_MATERIAL);
++                glDisable(GL_LIGHTING);
++                return;
++            }
++        }
++    #endif
++
+         int lightsCount = 0;
+ 
+         glMatrixMode(GL_MODELVIEW);
+diff --git a/src/level.h b/src/level.h
+index 485e4bc7d87fa603a17638321ae990829cdff2ef..1fb8ffb3fd4a80379c7eaaa488cf1f101f49c269 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -2260,6 +2260,30 @@ struct Level : IGame {
+         return s;
+     }
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    // A later opaque draw of identical geometry resolves any equal-depth overlap
++    // in its full scissor. Earlier copies fully covered by it cannot survive.
++    void markCoveredOpaqueRooms(RoomDesc *roomsList, int roomsCount, const short4 &viewport,
++                                bool *skip) {
++        short4 scissors[256];
++        for (int i = roomsCount - 1; i >= 0; --i) {
++            const short4 rect = getPortalRect(roomsList[i].portal, viewport);
++            scissors[i] = rect;
++            for (int later = i + 1; later < roomsCount; ++later) {
++                if (roomsList[i].index != roomsList[later].index) continue;
++                const short4 &cover = scissors[later];
++                if (cover.x <= rect.x && cover.y <= rect.y &&
++                    cover.x + cover.z >= rect.x + rect.z &&
++                    cover.y + cover.w >= rect.y + rect.w) {
++                    skip[i] = true;
++                    break;
++                }
++            }
++        }
++    }
++
++    #endif
++
+     void renderRooms(RoomDesc *roomsList, int roomsCount, int transp) {
+         PROFILE_MARKER("ROOMS");
+ 
+@@ -2291,7 +2315,26 @@ struct Level : IGame {
+ 
+         short4 vp = Core::scissor;
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        static const bool coveredRoomCulling = []() {
++            const char *value = getenv("OPENLARA_AUDIT_SKIP_COVERED_OPAQUE");
++            return !value || strcmp(value, "0") != 0;
++        }();
++        bool skip[256] = {};
++        const bool cullCovered = coveredRoomCulling && level.version == TR::VER_TR1_PC &&
++                                 Core::pass == Core::passCompose && transp == 0 &&
++                                 roomsCount <= COUNT(skip);
++        if (cullCovered)
++            markCoveredOpaqueRooms(roomsList, roomsCount, vp, skip);
++    #endif
++
+         while (i != end) {
++        #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            if (cullCovered && skip[i]) {
++                i += dir;
++                continue;
++            }
++        #endif
+             int roomIndex = roomsList[i].index;
+             MeshBuilder::RoomRange &range = mesh->rooms[roomIndex];
+ 
+diff --git a/src/mesh.h b/src/mesh.h
+index 2c792fc7218e2ee33f4337d3c960c5cc221d1850..698c8a181f941c54894f38e7cfcd1ba2e4f9fd1a 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -8,6 +8,11 @@
+ #include "ffp_world_lighting.h"
+ #include "ffp_model_lighting.h"
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && defined(SPLIT_BY_TILE)
++    #include <algorithm>
++    #include <vector>
++#endif
++
+ enum CommonTexType {
+     CTEX_FLASH,
+     CTEX_HEALTH,
+@@ -364,6 +369,12 @@ struct MeshBuilder {
+         vStartRoom = vCount;
+         aCount++;
+ 
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && defined(SPLIT_BY_TILE)
++        const char *batchSetting = getenv("OPENLARA_AUDIT_BATCH_STATICS");
++        const bool batchStatics = level->version == TR::VER_TR1_PC &&
++                                  batchSetting && strcmp(batchSetting, "1") == 0;
++    #endif
++
+         for (int i = 0; i < level->roomsCount; i++) {
+             TR::Room &room = level->rooms[i];
+             TR::Room::Data &d = room.data;
+@@ -394,6 +405,10 @@ struct MeshBuilder {
+                 );
+ 
+             // static meshes
++            #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && defined(SPLIT_BY_TILE)
++                const int staticIndexStart = iCount;
++                const int staticVertexStart = vCount;
++            #endif
+                 for (int j = 0; j < room.meshesCount; j++) {
+                     TR::Room::Mesh &m = room.meshes[j];
+                     TR::StaticMesh *s = &level->staticMeshes[m.meshIndex];
+@@ -408,6 +423,11 @@ struct MeshBuilder {
+                 }
+ 
+                 geom.finish(iCount);
++            #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && defined(SPLIT_BY_TILE)
++                if (batchStatics && transp == 0)
++                    batchOpaqueStaticPages(geom, indices, vertices, vStartRoom,
++                                           staticIndexStart, iCount, staticVertexStart, vCount);
++            #endif
+             }
+         #ifdef OPENLARA_FFP_WORLD_MIPS
+             if (!ridgeFaces.empty())
+@@ -1150,6 +1170,107 @@ struct MeshBuilder {
+     }
+ #endif
+ 
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && defined(SPLIT_BY_TILE)
++    void batchOpaqueStaticPages(Geometry &geom, Index *indices, Vertex *vertices, int roomVertexStart,
++                                int indexStart, int indexEnd, int vertexStart, int vertexEnd) {
++        if (indexStart == indexEnd)
++            return;
++
++        struct StaticPageRange {
++            MeshRange mesh;
++            int vertexStart, vertexEnd;
++        };
++        StaticPageRange spans[COUNT(geom.ranges)];
++        int spanCount = 0;
++        int authoredRanges = 0;
++        int nextVertex = vertexStart;
++
++        // Static ranges follow the authored room faces and may share the last room page.
++        // Partition only the static suffix and require its vertices to be contiguous.
++        for (int i = 0; i < geom.count; ++i) {
++            const MeshRange &range = geom.ranges[i];
++            const int end = range.iStart + range.iCount;
++
++            if (range.iStart < indexStart)
++                ++authoredRanges;
++            if (end <= indexStart)
++                continue;
++            if (range.vStart != roomVertexStart)
++                return;
++
++            const int start = max(indexStart, range.iStart);
++            int first = vertexEnd, last = -1;
++            for (int j = start; j < end; ++j) {
++                const int vertex = roomVertexStart + indices[j];
++                first = min(first, vertex);
++                last = max(last, vertex);
++            }
++            if (first != nextVertex || last >= vertexEnd)
++                return;
++
++            StaticPageRange &span = spans[spanCount++];
++            span.mesh = range;
++            span.mesh.iStart = start;
++            span.mesh.iCount = end - start;
++            span.vertexStart = first;
++            span.vertexEnd = last + 1;
++            nextVertex = span.vertexEnd;
++        }
++        if (spanCount < 2 || nextVertex != vertexEnd)
++            return;
++
++        const auto pageLess = [](const StaticPageRange &a, const StaticPageRange &b) {
++        #ifdef SPLIT_BY_CLUT
++            if (a.mesh.tile == b.mesh.tile)
++                return a.mesh.clut < b.mesh.clut;
++        #endif
++            return a.mesh.tile < b.mesh.tile;
++        };
++        // The engine defines its own global swap, so use a stable insertion sort.
++        for (int i = 1; i < spanCount; ++i) {
++            const StaticPageRange span = spans[i];
++            int j = i;
++            while (j > 0 && pageLess(span, spans[j - 1])) {
++                spans[j] = spans[j - 1];
++                --j;
++            }
++            spans[j] = span;
++        }
++
++        int pageCount = 1;
++        for (int i = 1; i < spanCount; ++i)
++            pageCount += pageLess(spans[i - 1], spans[i]);
++        if (authoredRanges + pageCount >= geom.count)
++            return;
++
++        // Repack both arrays so each page can use a tight per-range lighting scan.
++        // The stock builder has already decided vertex colors, normals and UVs.
++        std::vector<Index> packedIndices;
++        std::vector<Vertex> packedVertices;
++        packedIndices.reserve(indexEnd - indexStart);
++        packedVertices.reserve(vertexEnd - vertexStart);
++        Geometry batched = geom;
++        batched.count = authoredRanges;
++
++        for (int i = 0; i < spanCount; ++i) {
++            const StaticPageRange &span = spans[i];
++            const MeshRange &range = span.mesh;
++            if (i == 0 || pageLess(spans[i - 1], span))
++                batched.getNextRange(roomVertexStart, indexStart + int(packedIndices.size()), range.tile, range.clut);
++
++            const int delta = vertexStart + int(packedVertices.size()) - span.vertexStart;
++            for (int j = range.iStart; j < range.iStart + range.iCount; ++j)
++                packedIndices.push_back(Index(int(indices[j]) + delta));
++            packedVertices.insert(packedVertices.end(), vertices + span.vertexStart, vertices + span.vertexEnd);
++        }
++
++        batched.finish(indexEnd);
++        std::copy(packedIndices.begin(), packedIndices.end(), indices + indexStart);
++        std::copy(packedVertices.begin(), packedVertices.end(), vertices + vertexStart);
++        geom = batched;
++    }
++#endif
++
+     void buildRoom(Geometry &geom, Dynamic *dyn, int blendMask, const TR::Room &room, TR::Level *level,
+                    Index *indices, Vertex *vertices, int &iCount, int &vCount, int vStart
+                 #ifdef OPENLARA_FFP_WORLD_MIPS
+@@ -1815,7 +1936,7 @@ struct MeshBuilder {
+ 
+     void renderModel(int modelIndex, bool underwater = false, bool muzzleFlash = false,
+                      float waterHeight = float(TR::NO_WATER), int16 waterRoom = TR::NO_ROOM,
+-                     int instanceShade = -1, bool worldPickup = false) {
++                     int instanceShade = -1, bool worldPickup = false, bool useRoomAmbient = false) {
+         ASSERT((Core::pass != Core::passCompose && Core::pass != Core::passShadow && Core::pass != Core::passAmbient) || 
+                level->models[modelIndex].mCount == Core::active.basisCount);
+ 
+@@ -1823,6 +1944,10 @@ struct MeshBuilder {
+         const bool useViewTint = Core::pass == Core::passCompose && viewUnderwater;
+         if (useViewTint)
+             waterRoom = TR::NO_ROOM;
++
++        // Fixed-function lighting is disabled when there are no active light slots.
++        const bool ambientOnly = useRoomAmbient && !models[modelIndex].hasBakedVertexShades &&
++                                 Core::active.material.y < 1.0f && !FFPModelLighting::Cache::pointLights();
+     #endif
+         int part = 0;
+         Geometry &geom = models[modelIndex].geometry[transparent];
+@@ -1878,10 +2003,14 @@ struct MeshBuilder {
+                         modelLighting.draw(*mesh, range, min(instanceShade, int(FFPModelLighting::ShadeMax)),
+                                            worldPickup, submerged ? &WATER_TINT : NULL))
+                         continue;
+-                    if (Core::pass == Core::passCompose &&
+-                        (waterRoom != TR::NO_ROOM || submerged) &&
+-                        FFPWorldLighting::drawModelTint(*mesh, range, roomLightingColors, WATER_TINT, *level, waterRoom))
+-                        continue;
++                    const bool waterTint = waterRoom != TR::NO_ROOM || submerged;
++                    if (Core::pass == Core::passCompose && (ambientOnly || waterTint)) {
++                        vec3 modulation = waterTint ? WATER_TINT : vec3(1.0f);
++                        if (ambientOnly)
++                            modulation *= clamp(Core::active.material.y, 0.0f, 1.0f);
++                        if (FFPWorldLighting::drawModelTint(*mesh, range, roomLightingColors, modulation, *level, waterRoom))
++                            continue;
++                    }
+                 #endif
+                 mesh->render(range);
+             }

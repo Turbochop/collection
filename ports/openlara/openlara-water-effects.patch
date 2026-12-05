@@ -1,0 +1,864 @@
+diff --git a/src/controller.h b/src/controller.h
+index 1952f5836262774d859d1e649b908cdc3dbb3b01..0bb0d580280312895d5827ce646d6a70f62af340 100644
+--- a/src/controller.h
++++ b/src/controller.h
+@@ -1533,7 +1533,8 @@ struct Controller {
+         bool useRoomAmbient = false;
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+         const TR::Entity &entity = getEntity();
+-        if (Core::pass == Core::passCompose && (level->version & TR::VER_TR1) && entity.isLara())
++        if (Core::pass == Core::passCompose && (level->version & TR::VER_TR1) &&
++            (entity.isLara() || FFPWorldLighting::roomTouchesWater(*level, getRoomIndex())))
+             waterRoom = getRoomIndex();
+         if (Core::pass == Core::passCompose && level->version == TR::VER_TR1_PC &&
+             type == Shader::ENTITY && !entity.isLara() && entity.type != TR::Entity::CRYSTAL) {
+diff --git a/src/ffp-door-lighting.h b/src/ffp-door-lighting.h
+index fb7676d4fa97b7f126f5ddb6703aef56ac56206c..92a56840260351ca6e006308b18318b5f17e0bdc 100644
+--- a/src/ffp-door-lighting.h
++++ b/src/ffp-door-lighting.h
+@@ -152,7 +152,7 @@ namespace FFPDoorLighting {
+         }
+ 
+         bool light(uint32 sources, const TR::Room::DynLight *portalLight, int instanceShade, bool baked,
+-                   float ambient, const vec3 *tint) {
++                   float ambient, const FFPWorldLighting::ModelWater &water) {
+             TR::Room::DynLight localSources[MAX_LIGHTS];
+             int sourceCount = 0;
+             for (int slot = 1; slot < MAX_LIGHTS; ++slot) {
+@@ -194,11 +194,15 @@ namespace FFPDoorLighting {
+                     changed |= ordinary.length2() > 0.0f || flash.length2() > 0.0f;
+ 
+                     const vec4 &w = face.weights[i];
+-                    vec3 lit = base[0] * w.x + base[1] * w.y + base[2] * w.z + base[3] * w.w + albedo * ordinary;
++                    vec3 lit = base[0] * w.x + base[1] * w.y + base[2] * w.z + base[3] * w.w;
++                    const bool wet = water.wet(world);
++                    if (wet)
++                        lit *= FFPWorldLighting::caustics(world, Core::params.x);
++                    lit += albedo * ordinary;
+                     lit = vec3(applyMuzzle(lit.x, flash.x, albedo.x), applyMuzzle(lit.y, flash.y, albedo.y),
+                                applyMuzzle(lit.z, flash.z, albedo.z));
+-                    if (tint)
+-                        lit *= *tint;
++                    if (wet || water.tintAll)
++                        lit *= water.tint;
+                     v.light = ubyte4(uint8(clamp(lit.x, 0.0f, 255.0f) + 0.5f),
+                                      uint8(clamp(lit.y, 0.0f, 255.0f) + 0.5f),
+                                      uint8(clamp(lit.z, 0.0f, 255.0f) + 0.5f), face.corners[0].light.w);
+diff --git a/src/ffp_model_lighting.h b/src/ffp_model_lighting.h
+index 4eb5311297b62523f513fb46dd350c74082b4b1c..3641f9fff5a7ecd78c45e46f239cfc38b1dfbe52 100644
+--- a/src/ffp_model_lighting.h
++++ b/src/ffp_model_lighting.h
+@@ -87,7 +87,7 @@ namespace FFPModelLighting {
+         }
+ 
+         static ubyte4 dynamicColor(const Vertex &vertex, const vec3 *faceNormal, int value,
+-                                   const vec3 *tint, uint32 lights, uint32 muzzleLights) {
++                                   const FFPWorldLighting::ModelWater &water, uint32 lights, uint32 muzzleLights) {
+             const vec3 world = Core::mModel * vec3(vertex.coord.x, vertex.coord.y, vertex.coord.z);
+             const vec3 rawNormal = vec3(vertex.normal.x, vertex.normal.y, vertex.normal.z) * (1.0f / 32767.0f);
+             const vec4 worldNormal = Core::mModel * vec4(rawNormal, 0.0f);
+@@ -108,16 +108,18 @@ namespace FFPModelLighting {
+                 }
+             }
+             const ubyte4 base = color(vertex, value, NULL);
+-            vec3 rgb = vec3(base.x, base.y, base.z) + vec3(vertex.color.x, vertex.color.y, vertex.color.z) * light;
+-            if (tint)
+-                rgb *= *tint;
++            const bool wet = water.wet(world);
++            const vec3 caustic = wet ? FFPWorldLighting::caustics(world, Core::params.x) : vec3(1.0f);
++            vec3 rgb = vec3(base.x, base.y, base.z) * caustic + vec3(vertex.color.x, vertex.color.y, vertex.color.z) * light;
++            if (wet || water.tintAll)
++                rgb *= water.tint;
+             return ubyte4(uint8(clamp(rgb.x, 0.0f, 255.0f) + 0.5f),
+                           uint8(clamp(rgb.y, 0.0f, 255.0f) + 0.5f),
+                           uint8(clamp(rgb.z, 0.0f, 255.0f) + 0.5f), vertex.light.w);
+         }
+ 
+         bool draw(GAPI::Mesh &mesh, const MeshRange &range, int instanceShade, bool pickup,
+-                  const vec3 *tint, uint32 suppressLights = 0) {
++                  const FFPWorldLighting::ModelWater &water, uint32 suppressLights = 0) {
+             if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
+                 return false;
+ 
+@@ -130,14 +132,14 @@ namespace FFPModelLighting {
+                 return false;
+ 
+             const Vertex *vertices = mesh.vBuffer + packed.meshRange.vStart;
+-            if (lights) {
++            if (lights || water.room != TR::NO_ROOM) {
+                 if (muzzleLights && packed.allBaked && packed.faceNormals.empty())
+                     packed.prepareFaceNormals(vertices);
+                 const vec3 *faceNormals = muzzleLights && packed.allBaked ? packed.faceNormals.data() : NULL;
+                 dynamicColors.resize(packed.vertexCount);
+                 for (int i = 0; i < packed.vertexCount; ++i)
+                     dynamicColors[i] = dynamicColor(vertices[i], faceNormals ? faceNormals + i : NULL,
+-                                                    shade(vertices[i], instanceShade, packed.allBaked), tint, lights, muzzleLights);
++                                                    shade(vertices[i], instanceShade, packed.allBaked), water, lights, muzzleLights);
+ 
+                 glPushAttrib(GL_LIGHTING_BIT);
+                 glDisable(GL_LIGHTING);
+@@ -146,6 +148,7 @@ namespace FFPModelLighting {
+                 return true;
+             }
+ 
++            const vec3 *tint = water.tintAll ? &water.tint : NULL;
+             const int key = instanceShade + (tint ? ShadeMax + 1 : 0);
+             std::vector<ubyte4> &colors = packed.colors[key];
+             if (colors.empty()) {
+@@ -179,7 +182,7 @@ namespace FFPModelLighting {
+         Array<ubyte4> colors{0};
+ 
+         bool draw(GAPI::Mesh &mesh, const MeshRange &range, uint32 muzzleLights, uint32 ordinaryLights,
+-                  bool ambientOnly, const vec3 *waterTint, TR::Level &level, int16 waterRoom) {
++                  bool ambientOnly, const FFPWorldLighting::ModelWater &water) {
+             if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
+                 return false;
+ 
+@@ -238,9 +241,12 @@ namespace FFPModelLighting {
+                     gain += vec3(source.x, source.y, source.z) * weight;
+                 }
+                 ubyte4 base = vertex.light;
+-                if (waterTint && (waterRoom == TR::NO_ROOM ||
+-                                  FFPWorldLighting::modelVertexUnderwater(level, waterRoom, Core::mModel * position)))
+-                    base = FFPWorldLighting::tintColor(base, *waterTint);
++                const vec3 world = water.room != TR::NO_ROOM ? Core::mModel * position : vec3(0.0f);
++                const bool wet = water.wet(world);
++                if (wet)
++                    gain += (FFPWorldLighting::caustics(world, Core::params.x) - vec3(1.0f)) * ambient;
++                if (wet || water.tintAll)
++                    base = FFPWorldLighting::tintColor(base, water.tint);
+                 colors[i] = ubyte4(uint8(clamp(base.x * gain.x, 0.0f, 255.0f) + 0.5f),
+                                    uint8(clamp(base.y * gain.y, 0.0f, 255.0f) + 0.5f),
+                                    uint8(clamp(base.z * gain.z, 0.0f, 255.0f) + 0.5f), base.w);
+diff --git a/src/ffp_waterline.h b/src/ffp_waterline.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..0748ed9f5d28318ff056e1fd482a3bd3b991e8eb
+--- /dev/null
++++ b/src/ffp_waterline.h
+@@ -0,0 +1,227 @@
++#ifndef H_FFP_WATERLINE
++#define H_FFP_WATERLINE
++
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++#include <algorithm>
++#include <utility>
++#include <vector>
++
++namespace FFPWaterline {
++    struct RoomInfo {
++        Array<uint8> pinned{0};
++        vec3 faceSpan{0.0f};
++    };
++
++    bool enabled() {
++        static const char *setting = getenv("OPENLARA_WATERLINE_BEND");
++        return !setting || strcmp(setting, "0") != 0;
++    }
++
++    void pinBoundaryEdges(RoomInfo &info, const TR::Room::Data &data) {
++        typedef std::pair<uint64, uint16> Position;
++        std::vector<Position> positions;
++        positions.reserve(data.vCount);
++        for (int i = 0; i < data.vCount; ++i) {
++            const short3 &p = data.vertices[i].pos;
++            const uint64 key = uint64(uint16(p.x)) | (uint64(uint16(p.y)) << 16) | (uint64(uint16(p.z)) << 32);
++            positions.push_back(Position(key, uint16(i)));
++        }
++        std::sort(positions.begin(), positions.end());
++
++        std::vector<uint16> representative(data.vCount);
++        for (size_t i = 0, first = 0; i < positions.size(); ++i) {
++            if (!i || positions[i].first != positions[i - 1].first)
++                first = i;
++            representative[positions[i].second] = positions[first].second;
++        }
++
++        typedef std::pair<int, uint16> AxisPosition;
++        std::vector<AxisPosition> byAxis[3];
++        for (int i = 0; i < data.vCount; ++i) {
++            if (representative[i] != i)
++                continue;
++            const short3 &p = data.vertices[i].pos;
++            byAxis[0].push_back(AxisPosition(p.x, uint16(i)));
++            byAxis[1].push_back(AxisPosition(p.y, uint16(i)));
++            byAxis[2].push_back(AxisPosition(p.z, uint16(i)));
++        }
++        for (int axis = 0; axis < 3; ++axis)
++            std::sort(byAxis[axis].begin(), byAxis[axis].end());
++
++        // An unmatched edge can meet several shorter edges at a T-junction.
++        // Anchor that boundary so separate faces cannot pull apart as they bend.
++        std::vector<uint32> edges;
++        edges.reserve(size_t(data.fCount) * 4);
++        for (int i = 0; i < data.fCount; ++i) {
++            const TR::Face &face = data.faces[i];
++            const int count = face.triangle ? 3 : 4;
++            for (int j = 0; j < count; ++j) {
++                const uint16 a = representative[face.vertices[j]];
++                const uint16 b = representative[face.vertices[(j + 1) % count]];
++                if (a != b)
++                    edges.push_back(uint32(min(a, b)) | (uint32(max(a, b)) << 16));
++            }
++        }
++        std::sort(edges.begin(), edges.end());
++        for (size_t i = 0; i < edges.size();) {
++            const uint32 edge = edges[i];
++            size_t next = i + 1;
++            while (next < edges.size() && edges[next] == edge)
++                ++next;
++            const uint16 a = uint16(edge), b = uint16(edge >> 16);
++            if (next == i + 1) {
++                info.pinned[a] = true;
++                info.pinned[b] = true;
++            }
++
++            // A duplicated face can give the long edge multiple references even
++            // though a vertex on its interior could still move independently.
++            const short3 &start = data.vertices[a].pos;
++            const short3 &end = data.vertices[b].pos;
++            const int origin[] = {start.x, start.y, start.z};
++            const int delta[] = {int(end.x) - start.x, int(end.y) - start.y, int(end.z) - start.z};
++            int axis = abs(delta[0]) >= abs(delta[1]) ? 0 : 1;
++            if (abs(delta[2]) > abs(delta[axis]))
++                axis = 2;
++            const int lo = origin[axis] + min(0, delta[axis]), hi = origin[axis] + max(0, delta[axis]);
++            const int axisB = (axis + 1) % 3, axisC = (axis + 2) % 3;
++            const std::vector<AxisPosition> &axisPositions = byAxis[axis];
++            auto candidate = std::upper_bound(axisPositions.begin(), axisPositions.end(), AxisPosition(lo, uint16(0xFFFF)));
++            for (; candidate != axisPositions.end() && candidate->first < hi; ++candidate) {
++                const short3 &p = data.vertices[candidate->second].pos;
++                const int along[] = {int(p.x) - start.x, int(p.y) - start.y, int(p.z) - start.z};
++                if (int64(along[axisB]) * delta[axis] != int64(along[axis]) * delta[axisB] ||
++                    int64(along[axisC]) * delta[axis] != int64(along[axis]) * delta[axisC])
++                    continue;
++                info.pinned[a] = info.pinned[b] = info.pinned[candidate->second] = true;
++            }
++            i = next;
++        }
++        for (int i = 0; i < data.vCount; ++i)
++            info.pinned[representative[i]] |= info.pinned[i];
++        for (int i = 0; i < data.vCount; ++i)
++            info.pinned[i] = info.pinned[representative[i]];
++    }
++
++    void buildRoomInfo(RoomInfo &info, const TR::Room &room, const TR::Level &level) {
++        const TR::Room::Data &data = room.data;
++        info.pinned.resize(data.vCount);
++        for (int i = 0; i < data.vCount; ++i)
++            info.pinned[i] = room.flags.water && data.vertices[i].pos.y == room.info.yTop;
++
++        // Keep shared portal geometry and horizontal surfaces at water crossings fixed.
++        const vec3 margin(64.0f);
++        for (int i = 0; i < room.portalsCount; ++i) {
++            const TR::Room::Portal &portal = room.portals[i];
++            Box bounds(portal.vertices[0], portal.vertices[0]);
++            for (int j = 1; j < 4; ++j)
++                bounds += vec3(portal.vertices[j]);
++
++            const TR::Room &other = level.rooms[portal.roomIndex];
++            const bool boundary = bounds.min.y == bounds.max.y &&
++                (room.flags.water != other.flags.water ||
++                 (other.alternateRoom >= 0 && room.flags.water != level.rooms[other.alternateRoom].flags.water));
++            const vec3 lo = bounds.min - margin;
++            const vec3 hi = bounds.max + margin;
++            for (int j = 0; j < data.vCount; ++j) {
++                const vec3 point = data.vertices[j].pos;
++                if ((boundary && point.y == bounds.min.y) ||
++                    (point.x >= lo.x && point.x <= hi.x && point.y >= lo.y && point.y <= hi.y &&
++                     point.z >= lo.z && point.z <= hi.z))
++                    info.pinned[j] = true;
++            }
++        }
++
++        pinBoundaryEdges(info, data);
++
++        for (int i = 0; i < data.fCount; ++i) {
++            const TR::Face &face = data.faces[i];
++            const vec3 start = data.vertices[face.vertices[0]].pos;
++            Box bounds(start, start);
++            for (int j = 1; j < (face.triangle ? 3 : 4); ++j)
++                bounds += vec3(data.vertices[face.vertices[j]].pos);
++            const vec3 span = bounds.max - bounds.min;
++            for (int axis = 0; axis < 3; ++axis)
++                info.faceSpan[axis] = max(info.faceSpan[axis], span[axis]);
++        }
++    }
++
++    struct WibbleTable {
++        enum { size = 32 };
++        float values[size];
++
++        WibbleTable() {
++            for (int i = 0; i < size; ++i)
++                values[i] = 2.0f * sinf(float(i) * (2.0f * PI / size));
++        }
++
++        float sample(float phase) const {
++            const float whole = floorf(phase);
++            const int index = int(whole) & (size - 1);
++            const float a = values[index], b = values[(index + 1) & (size - 1)];
++            return a + (b - a) * (phase - whole);
++        }
++    };
++
++    bool buildOffsets(const RoomInfo &info, const TR::Room &room, Array<vec2> &offsets) {
++        const float halfWidth = 0.5f * Core::viewport.z, halfHeight = 0.5f * Core::viewport.w;
++        const float scaleX = halfWidth * Core::mProj.e00, scaleY = halfHeight * Core::mProj.e11;
++        if (!info.pinned.length || abs(scaleX) < EPS || abs(scaleY) < EPS)
++            return false;
++
++        const vec3 right = Core::mViewInv.right().xyz(), up = Core::mViewInv.up().xyz();
++        const vec3 forward = Core::mViewInv.dir().xyz() * -1.0f;
++        const vec3 cameraToRoom = room.getOffset() - Core::mViewInv.getPos();
++        // Every face touching or crossing the near plane must have zero offsets. The
++        // maximum face span bounds its depth interval for this viewing direction.
++        const float nearDepth = Core::mProj.e23 / (Core::mProj.e22 - 1.0f);
++        const float nearGuard = nearDepth + forward.abs().dot(info.faceSpan);
++        const float phase = Core::params.x * 30.0f;
++        const float invScaleX = 1.0f / scaleX, invScaleY = 1.0f / scaleY;
++        static const WibbleTable wibble;
++        offsets.resize(info.pinned.length + 1);
++        offsets[0] = vec2(0.0f); // Static meshes do not carry a room-vertex index.
++        bool moved = false;
++        for (int i = 0; i < info.pinned.length; ++i) {
++            const vec3 point = cameraToRoom + vec3(room.data.vertices[i].pos);
++            const float depth = forward.dot(point);
++            vec2 offset(0.0f);
++            if (!info.pinned.items[i] && depth > nearGuard) {
++                const float weight = min(1.0f, (depth - nearGuard) / 512.0f);
++                // TR1 indexes X by projected Y, then Y by the shifted X. Convert
++                // the resulting pixel offsets back to the local vertex draw array.
++                const float invDepth = 1.0f / depth;
++                const float x = halfWidth + right.dot(point) * scaleX * invDepth;
++                const float y = halfHeight - up.dot(point) * scaleY * invDepth;
++                const float dx = wibble.sample(y + phase);
++                const float dy = wibble.sample(x + dx + phase);
++                offset = vec2(dx * invScaleX, -dy * invScaleY) * (depth * weight);
++                moved = true;
++            }
++            offsets[i + 1] = offset;
++        }
++        return moved;
++    }
++
++    const vec3 *rangePositions(const GAPI::Mesh &mesh, const MeshRange &range,
++                               const Array<vec2> &offsets, Array<vec3> &positions) {
++        if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount || !offsets.length)
++            return NULL;
++        int first, last;
++        FFPWorldLighting::referencedVertices(mesh, range, first, last);
++        positions.resize(last + 1);
++        const Vertex *vertices = mesh.vBuffer + range.vStart;
++        const vec3 right = Core::mViewInv.right().xyz(), up = Core::mViewInv.up().xyz();
++        bool moved = false;
++        for (int i = first; i <= last; ++i) {
++            const short4 &coord = vertices[i].coord;
++            const vec2 offset = uint32(coord.w) < uint32(offsets.length) ? offsets.items[coord.w] : vec2(0.0f);
++            positions[i] = vec3(coord.x, coord.y, coord.z) + right * offset.x + up * offset.y;
++            moved |= offset.x != 0.0f || offset.y != 0.0f;
++        }
++        return moved ? positions.items : NULL;
++    }
++}
++#endif
++
++#endif
+diff --git a/src/ffp_world_lighting.h b/src/ffp_world_lighting.h
+index 49b15991cf8dafecdffd3abf501631c87f7e215a..1ae13178c57aa2014e3393de7115dcaf6a65083c 100644
+--- a/src/ffp_world_lighting.h
++++ b/src/ffp_world_lighting.h
+@@ -45,11 +45,11 @@ namespace FFPWorldLighting {
+ 
+         CausticsWave() {
+             for (int i = 0; i < samples; ++i)
+-                table[i] = 0.5f + 0.75f * sinf(float(i) * (PI / samples));
++                table[i] = sinf(float(i) * (PI / samples));
+         }
+     };
+ 
+-    float caustics(const vec3 &position, float time) {
++    vec3 caustics(const vec3 &position, float time) {
+         // VERT_CAUSTICS in compose.glsl uses abs(sin) with period PI. World-space
+         // phase makes shared vertices agree across room boundaries and camera views.
+         static const CausticsWave wave;
+@@ -59,12 +59,16 @@ namespace FFPWorldLighting {
+         const int index = int(whole) & (CausticsWave::samples - 1);
+         const float a = wave.table[index];
+         const float b = wave.table[(index + 1) & (CausticsWave::samples - 1)];
+-        return a + (b - a) * (phase - whole);
++        const float broad = a + (b - a) * (phase - whole);
++        const float crest = max(0.0f, (broad - 0.55f) * (1.0f / 0.45f));
++        const float gain = 0.52f + 0.60f * broad + 0.30f * crest;
++        return vec3(gain - 0.09f * crest, gain + 0.06f * crest, gain + 0.16f * crest);
+     }
+ 
+     ubyte4 tintColor(const ubyte4 &base, const vec3 &tint) {
+-        return ubyte4(uint8(base.x * tint.x + 0.5f), uint8(base.y * tint.y + 0.5f),
+-                      uint8(base.z * tint.z + 0.5f), base.w);
++        return ubyte4(uint8(clamp(base.x * tint.x, 0.0f, 255.0f) + 0.5f),
++                      uint8(clamp(base.y * tint.y, 0.0f, 255.0f) + 0.5f),
++                      uint8(clamp(base.z * tint.z, 0.0f, 255.0f) + 0.5f), base.w);
+     }
+ 
+     Color32 tintSprite(Color32 base, const vec3 &tint) {
+@@ -73,7 +77,7 @@ namespace FFPWorldLighting {
+     }
+ 
+     ubyte4 spriteColor(Color32 base, const vec3 &position, uint32 receiverMask,
+-                       const TR::Room::DynLight *roomFlash, const vec3 *waterTint) {
++                       const TR::Room::DynLight *roomFlash, const vec3 *waterTint, bool waterCaustics = false) {
+         // Billboards face the camera in the shader renderer. Keep the fixed-function
+         // normals zero and add the same light to the existing premultiplied colors.
+         const vec3 normal = (Core::viewPos.xyz() - position).normal();
+@@ -90,7 +94,8 @@ namespace FFPWorldLighting {
+                                                           roomFlash->color.w, true);
+ 
+         const float opacity = float(base.a);
+-        vec3 rgb = vec3(base.r, base.g, base.b) + muzzle * opacity;
++        const vec3 gain = waterCaustics ? caustics(position, Core::params.x) : vec3(1.0f);
++        vec3 rgb = vec3(base.r, base.g, base.b) * gain + muzzle * opacity;
+         if (waterTint)
+             rgb *= *waterTint;
+         return ubyte4(uint8(clamp(rgb.x, 0.0f, opacity) + 0.5f),
+@@ -124,8 +129,8 @@ namespace FFPWorldLighting {
+         }
+         lit |= muzzle != 0.0f;
+         const float bakedScale = hasOrdinaryLight ? ambient : 1.0f;
+-        const float causticScale = waterTint && waterCaustics ? caustics(position, Core::params.x) : 1.0f;
+-        vec3 rgb = baked * (ordinary + bakedScale * causticScale) + albedo * muzzle * 255.0f;
++        const vec3 causticScale = waterTint && waterCaustics ? caustics(position, Core::params.x) : vec3(1.0f);
++        vec3 rgb = baked * (ordinary + causticScale * bakedScale) + albedo * muzzle * 255.0f;
+         if (waterTint)
+             rgb *= *waterTint;
+         return ubyte4(uint8(clamp(rgb.x, 0.0f, 255.0f) + 0.5f),
+@@ -142,12 +147,17 @@ namespace FFPWorldLighting {
+         }
+     }
+ 
+-    void drawColors(GAPI::Mesh &mesh, const MeshRange &range, const ubyte4 *colors, const Index *indices = NULL) {
++    void drawColors(GAPI::Mesh &mesh, const MeshRange &range, const ubyte4 *colors,
++                    const Index *indices = NULL, const vec3 *positions = NULL) {
+         Core::validateRenderState();
+         glPushClientAttrib(GL_CLIENT_VERTEX_ARRAY_BIT);
+         mesh.bind(range);
+-        glEnableClientState(GL_COLOR_ARRAY);
+-        glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(ubyte4), colors);
++        if (colors) {
++            glEnableClientState(GL_COLOR_ARRAY);
++            glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(ubyte4), colors);
++        }
++        if (positions)
++            glVertexPointer(3, GL_FLOAT, sizeof(vec3), positions);
+         GAPI::DIP(&mesh, range, indices);
+         Core::stats.dips++;
+         Core::stats.tris += range.iCount / 3;
+@@ -155,9 +165,15 @@ namespace FFPWorldLighting {
+     }
+ 
+     bool draw(GAPI::Mesh &mesh, const MeshRange &range, uint32 muzzleMask,
+-              uint32 receiverMask, Array<ubyte4> &colors, const vec3 *waterTint = NULL, bool waterCaustics = true) {
+-        if ((!receiverMask && !waterTint) || !mesh.iBuffer || !mesh.vBuffer || !range.iCount)
++              uint32 receiverMask, Array<ubyte4> &colors, const vec3 *waterTint = NULL,
++              bool waterCaustics = true, const vec3 *positions = NULL) {
++        if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
+             return false;
++        if (!receiverMask && !waterTint) {
++            if (positions)
++                drawColors(mesh, range, NULL, NULL, positions);
++            return positions != NULL;
++        }
+ 
+         int first, last;
+         referencedVertices(mesh, range, first, last);
+@@ -174,18 +190,21 @@ namespace FFPWorldLighting {
+             }
+         }
+         if (!lit) {
+-            if (!waterTint)
+-                return false;
++            if (!waterTint) {
++                if (positions)
++                    drawColors(mesh, range, NULL, NULL, positions);
++                return positions != NULL;
++            }
+             // Dry geometry gets the tint without a wet-room caustic or light calculation.
+             for (int i = first; i <= last; ++i)
+                 colors[i] = tintColor(vertices[i].light, *waterTint);
+-            drawColors(mesh, range, colors.items);
++            drawColors(mesh, range, colors.items, NULL, positions);
+             return true;
+         }
+ 
+         glPushAttrib(GL_LIGHTING_BIT);
+         glDisable(GL_LIGHTING);
+-        drawColors(mesh, range, colors.items);
++        drawColors(mesh, range, colors.items, NULL, positions);
+         glPopAttrib();
+         return true;
+     }
+@@ -196,8 +215,30 @@ namespace FFPWorldLighting {
+         return level.rooms[roomIndex].flags.water;
+     }
+ 
++    bool roomTouchesWater(const TR::Level &level, int16 roomIndex) {
++        const TR::Room &room = level.rooms[roomIndex];
++        if (room.flags.water)
++            return true;
++        for (int i = 0; i < room.portalsCount; ++i)
++            if (level.rooms[room.portals[i].roomIndex].flags.water)
++                return true;
++        return false;
++    }
++
++    struct ModelWater {
++        TR::Level &level;
++        int16 room;
++        const vec3 &tint;
++        bool tintAll;
++
++        bool active() const { return tintAll || room != TR::NO_ROOM; }
++        bool wet(const vec3 &position) const {
++            return room != TR::NO_ROOM && modelVertexUnderwater(level, room, position);
++        }
++    };
++
+     bool drawModelTint(GAPI::Mesh &mesh, const MeshRange &range, Array<ubyte4> &colors,
+-                       const vec3 &tint, TR::Level &level, int16 waterRoom) {
++                       float ambient, const ModelWater &water) {
+         if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
+             return false;
+ 
+@@ -205,20 +246,19 @@ namespace FFPWorldLighting {
+         referencedVertices(mesh, range, first, last);
+         colors.resize(last + 1);
+         const Vertex *vertices = mesh.vBuffer + range.vStart;
+-        bool tinted = false;
++        bool tinted = ambient != 1.0f || water.tintAll;
+         for (int i = first; i <= last; ++i) {
+             const Vertex &vertex = vertices[i];
+-            const ubyte4 &base = vertex.light;
+-            // Resolve TR1 Lara's posed vertices through local air/water portals. The
+-            // existing vertex color interpolation blends the tint on crossing faces.
+-            const short4 &coord = vertex.coord;
+-            if (waterRoom != TR::NO_ROOM &&
+-                !modelVertexUnderwater(level, waterRoom, Core::mModel * vec3(coord.x, coord.y, coord.z))) {
+-                colors[i] = base;
+-                continue;
+-            }
+-            tinted = true;
+-            colors[i] = tintColor(base, tint);
++            const vec3 world = water.room != TR::NO_ROOM ?
++                Core::mModel * vec3(vertex.coord.x, vertex.coord.y, vertex.coord.z) : vec3(0.0f);
++            const bool wet = water.wet(world);
++            vec3 gain(ambient);
++            if (wet)
++                gain *= caustics(world, Core::params.x);
++            if (wet || water.tintAll)
++                gain *= water.tint;
++            tinted |= wet;
++            colors[i] = tintColor(vertex.light, gain);
+         }
+         if (!tinted)
+             return false;
+diff --git a/src/lara.h b/src/lara.h
+index 40b427ef156ef27747802ebe86ffdc9f1774b9af..d8d8633eb4922c15002fd47b57c778a470df8dec 100644
+--- a/src/lara.h
++++ b/src/lara.h
+@@ -501,7 +501,13 @@ struct Lara : Character {
+         
+         void render(MeshBuilder *mesh) {
+             Core::setBasis(basis, jointsCount - 1);
++        #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            const int16 waterRoom = Core::pass == Core::passCompose && (lara->level->version & TR::VER_TR1)
++                ? lara->getRoomIndex() : TR::NO_ROOM;
++            mesh->renderModel(lara->level->extra.braid, false, false, float(TR::NO_WATER), waterRoom);
++        #else
+             mesh->renderModel(lara->level->extra.braid);
++        #endif
+         }
+ 
+     } *braid[2];
+diff --git a/src/level.h b/src/level.h
+index 535db7c78fc0a6f08245bcef98b6962776aa80ae..f244f90a95af70eedf084215714d0f6bd64fe872 100644
+--- a/src/level.h
++++ b/src/level.h
+@@ -3110,8 +3110,11 @@ struct Level : IGame {
+ 
+     #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+         const bool previousViewUnderwater = mesh->viewUnderwater;
++        const bool previousViewWaterline = mesh->viewWaterline;
+         mesh->viewUnderwater = Core::pass == Core::passCompose &&
+                                (level.version & TR::VER_TR1) && camera->isUnderwater();
++        mesh->viewWaterline = water && Core::pass == Core::passCompose && !waterCache && !Core::defaultTarget &&
++                              level.version == TR::VER_TR1_PC && FFPWaterline::enabled();
+     #endif
+ 
+         if (water && waterCache)
+@@ -3233,6 +3236,7 @@ struct Level : IGame {
+ 
+     #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+         mesh->viewUnderwater = previousViewUnderwater;
++        mesh->viewWaterline = previousViewWaterline;
+     #endif
+         if (showUI) {
+             renderUI();
+diff --git a/src/mesh.h b/src/mesh.h
+index 61ff8f6e24f64205cb76443078befcbec41ec7df..19cb6e807b22544222916463ae28da98a86afd4c 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -6,6 +6,7 @@
+ #include "environment_reflection.h"
+ #include "muzzle_flash_material.h"
+ #include "ffp_world_lighting.h"
++#include "ffp_waterline.h"
+ #include "ffp_model_lighting.h"
+ #include "ffp-door-lighting.h"
+ 
+@@ -180,6 +181,7 @@ struct MeshBuilder {
+         Array<Box> opaqueBounds;
+         Array<Box> opaqueChunks;
+         Array<int> opaqueChunkStart;
++        FFPWaterline::RoomInfo waterline;
+     #endif
+         Dynamic   dynamic[3];  // lists of dynamic polygons (with animated textures) like lava, waterfalls etc.
+         MeshRange sprites;
+@@ -199,6 +201,8 @@ struct MeshBuilder {
+             swapStorage(opaqueBounds, other.opaqueBounds);
+             swapStorage(opaqueChunks, other.opaqueChunks);
+             swapStorage(opaqueChunkStart, other.opaqueChunkStart);
++            swapStorage(waterline.pinned, other.waterline.pinned);
++            swap(waterline.faceSpan, other.waterline.faceSpan);
+         #endif
+         }
+ 
+@@ -238,6 +242,9 @@ struct MeshBuilder {
+         std::map<int, FFPDoorLighting::Range> doorLighting;
+         const TR::Room::DynLight *doorPortalLight = NULL;
+         bool viewUnderwater = false;
++        bool viewWaterline = false;
++        Array<vec2> waterlineOffsets{0};
++        Array<vec3> waterlinePositions{0};
+         EnvironmentReflection::Material *environmentReflection = NULL;
+     #endif
+ 
+@@ -507,6 +514,10 @@ struct MeshBuilder {
+                 aCount++;
+             }
+ 
++        #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            if (level->version == TR::VER_TR1_PC && FFPWaterline::enabled())
++                FFPWaterline::buildRoomInfo(range.waterline, room, *level);
++        #endif
+             range.waterVolume.iCount = 0;
+             if (Core::settings.detail.water > Core::Settings::MEDIUM)
+                 buildWaterVolume(i, indices, vertices, iCount, vCount, vStartRoom);
+@@ -1437,6 +1448,9 @@ struct MeshBuilder {
+             const RidgeFaceRange original = { iCount, 0, vCount, 0, guarded ? ridgeFaceSlot(f) : -1 };
+         #endif
+             ADD_ROOM_FACE(indices, iCount, vCount, vStart, vertices, f, t);
++        #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            tagWaterlineVertices(vertices, vCount, f);
++        #endif
+         #ifdef OPENLARA_FFP_WORLD_MIPS
+             if (original.slot >= 0)
+                 guarded->push_back({ original.iStart, iCount, original.vStart, vCount, original.slot });
+@@ -1852,9 +1866,21 @@ struct MeshBuilder {
+         addQuad(indices, iCount, vCount, 0, vertices, NULL, false, false); vCount += 4;
+     }
+     
++#if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++    // The fixed-function room draw reads only XYZ. W associates terrain copies
++    // with the authored vertex while keeping room statics on their original coordinates.
++    void tagWaterlineVertices(Vertex *vertices, int vCount, const TR::Face &face) const {
++        if (level->version != TR::VER_TR1_PC || !FFPWaterline::enabled())
++            return;
++        const int count = face.triangle ? 3 : 4;
++        for (int i = 0; i < count; ++i)
++            vertices[vCount - count + i].coord.w = face.vertices[i] + 1;
++    }
++#endif
++
+     void renderBuffer(Index *indices, int iCount, Vertex *vertices, int vCount,
+                       uint32 muzzleMask = 0, uint32 receiverMask = 0, const vec3 *waterTint = NULL,
+-                      bool waterCaustics = false) {
++                      bool waterCaustics = false, bool bend = false) {
+         if (iCount <= 0) return;
+ 
+         dynRange.iStart = 0;
+@@ -1862,7 +1888,9 @@ struct MeshBuilder {
+ 
+         dynMesh->update(indices, iCount, vertices, vCount);
+     #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+-        if (FFPWorldLighting::draw(*dynMesh, dynRange, muzzleMask, receiverMask, roomLightingColors, waterTint, waterCaustics))
++        const vec3 *positions = bend ? FFPWaterline::rangePositions(*dynMesh, dynRange, waterlineOffsets, waterlinePositions) : NULL;
++        if (FFPWorldLighting::draw(*dynMesh, dynRange, muzzleMask, receiverMask, roomLightingColors,
++                                   waterTint, waterCaustics, positions))
+             return;
+     #endif
+         dynMesh->render(dynRange);
+@@ -1884,7 +1912,10 @@ struct MeshBuilder {
+         uint32 receiverMask = 0;
+         const TR::Room &room = level->rooms[roomIndex];
+         const bool waterCaustics = room.flags.water;
++        bool bend = false;
+     #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++        bend = viewWaterline && room.flags.water != viewUnderwater &&
++               FFPWaterline::buildOffsets(rooms[roomIndex].waterline, room, waterlineOffsets);
+         receiverMask = FFPWorldLighting::roomMask(room, muzzleMask);
+         if (Core::pass == Core::passCompose && viewUnderwater)
+             waterTint = &WATER_TINT;
+@@ -1901,7 +1932,7 @@ struct MeshBuilder {
+         const auto &bounds = rooms[roomIndex].opaqueBounds;
+         const GAPI::Texture *target = Core::renderState & RS_TARGET ? Core::reqTarget.texture : Core::active.target;
+         const bool cull = transparent == 0 && Core::pass == Core::passCompose && &geom == &original &&
+-                          !waterTint && !room.flags.water && !Core::defaultTarget && !target &&
++                          !bend && !waterTint && !room.flags.water && !Core::defaultTarget && !target &&
+                           Core::viewport.z > 0 && Core::viewport.w > 0 &&
+                           Core::scissor.z > 0 && Core::scissor.w > 0 && bounds.length == geom.count && geom.count;
+         RoomClip clip(cull);
+@@ -1940,7 +1971,9 @@ struct MeshBuilder {
+         #endif
+ 
+         #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+-            if (FFPWorldLighting::draw(*mesh, range, muzzleMask, receiverMask, roomLightingColors, waterTint, waterCaustics))
++            const vec3 *positions = bend ? FFPWaterline::rangePositions(*mesh, range, waterlineOffsets, waterlinePositions) : NULL;
++            if (FFPWorldLighting::draw(*mesh, range, muzzleMask, receiverMask, roomLightingColors,
++                                       waterTint, waterCaustics, positions))
+                 continue;
+         #endif
+             mesh->render(range);
+@@ -1966,7 +1999,7 @@ struct MeshBuilder {
+                     #endif
+                         ) {
+                         bindRoomGeometryTile(tile, clut);
+-                        renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics);
++                        renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics, bend);
+                         tile = t.tile;
+                         clut = t.clut;
+                         iCount = 0;
+@@ -1979,13 +2012,17 @@ struct MeshBuilder {
+             #endif
+ 
+                 ADD_ROOM_FACE(dynIndices, iCount, vCount, vStart, dynVertices, f, t);
++            #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++                if (bend)
++                    tagWaterlineVertices(dynVertices, vCount, f);
++            #endif
+             }
+ 
+             if (iCount) {
+             #ifdef SPLIT_BY_TILE
+                 bindRoomGeometryTile(tile, clut);
+             #endif
+-                renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics);
++                renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics, bend);
+             }
+         }
+     }
+@@ -2056,17 +2093,18 @@ struct MeshBuilder {
+         }
+         const vec3 *waterTint = compose && tintWater && (level->version & TR::VER_TR1) &&
+                                (viewUnderwater || room.flags.water) ? &WATER_TINT : NULL;
+-        if (waterTint && !receiverMask && !roomFlash)
++        const bool waterCaustics = waterTint && room.flags.water;
++        if (waterTint && !receiverMask && !roomFlash && !waterCaustics)
+             color = FFPWorldLighting::tintSprite(color, *waterTint);
+     #endif
+         addDynSprite(spriteIndex, center, false, false, color, color);
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+-        if (receiverMask || roomFlash) {
++        if (receiverMask || roomFlash || waterCaustics) {
+             Vertex *quad = dynVertices + dynVCount - 4;
+             for (int corner = 0; corner < 4; ++corner) {
+                 const short4 &coord = quad[corner].coord;
+                 const vec3 position = Core::mModel * vec3(coord.x, coord.y, coord.z);
+-                quad[corner].light = FFPWorldLighting::spriteColor(color, position, receiverMask, roomFlash, waterTint);
++                quad[corner].light = FFPWorldLighting::spriteColor(color, position, receiverMask, roomFlash, waterTint, waterCaustics);
+             }
+         }
+     #endif
+@@ -2097,7 +2135,8 @@ struct MeshBuilder {
+     }
+ 
+ #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+-    bool drawDoorLight(const MeshRange &range, uint32 lights, int instanceShade, bool useRoomAmbient, bool submerged) {
++    bool drawDoorLight(const MeshRange &range, uint32 lights, int instanceShade, bool useRoomAmbient,
++                       const FFPWorldLighting::ModelWater &water) {
+         FFPDoorLighting::Range &samples = doorLighting[range.iStart];
+         if (!samples.checked)
+             samples.prepare(*mesh, range);
+@@ -2107,10 +2146,9 @@ struct MeshBuilder {
+         const bool baked = instanceShade >= 0;
+         const bool hasMainLight = Core::lightColor[0].w != 1.0f;
+         const float ambient = hasMainLight || useRoomAmbient ? Core::active.material.y : 1.0f;
+-        const vec3 *tint = submerged ? &WATER_TINT : NULL;
+ 
+         glPushAttrib(GL_LIGHTING_BIT);
+-        if (samples.light(lights, doorPortalLight, instanceShade, baked, ambient, tint)) {
++        if (samples.light(lights, doorPortalLight, instanceShade, baked, ambient, water)) {
+             glDisable(GL_LIGHTING);
+             renderBuffer(samples.indices.data(), int(samples.indices.size()),
+                          samples.vertices.data(), int(samples.vertices.size()));
+@@ -2122,13 +2160,10 @@ struct MeshBuilder {
+             if (!hasMainLight)
+                 glDisable(GL_LIGHTING);
+ 
+-            if (!baked || !modelLighting.draw(*mesh, range, instanceShade, false, tint, lights)) {
++            if (!baked || !modelLighting.draw(*mesh, range, instanceShade, false, water, lights)) {
+                 const bool ambientOnly = !hasMainLight && useRoomAmbient && ambient < 1.0f;
+-                vec3 modulation = submerged ? WATER_TINT : vec3(1.0f);
+-                if (ambientOnly)
+-                    modulation *= ambient;
+-                if ((!ambientOnly && !submerged) ||
+-                    !FFPWorldLighting::drawModelTint(*mesh, range, roomLightingColors, modulation, *level, TR::NO_ROOM))
++                if ((!ambientOnly && !water.active()) ||
++                    !FFPWorldLighting::drawModelTint(*mesh, range, roomLightingColors, ambientOnly ? ambient : 1.0f, water))
+                     mesh->render(range);
+             }
+         }
+@@ -2149,8 +2184,6 @@ struct MeshBuilder {
+         const bool door = Core::pass == Core::passCompose && level->version == TR::VER_TR1_PC &&
+                           modelType >= TR::Entity::DOOR_1 && modelType <= TR::Entity::DOOR_8;
+         const uint32 doorLights = door ? FFPModelLighting::Cache::pointLights() & ~1u : 0u;
+-        if (useViewTint)
+-            waterRoom = TR::NO_ROOM;
+ 
+         const uint32 activeLights = FFPModelLighting::Cache::pointLights();
+         const uint32 muzzleLights = finiteModelMuzzle ? activeLights & Core::muzzleLightMask : 0u;
+@@ -2207,27 +2240,25 @@ struct MeshBuilder {
+                         MuzzleFlashMaterial::draw(*mesh, range);
+                         continue;
+                     }
+-                    const bool submerged = useViewTint || Core::mModel.getPos().y >= waterHeight;
++                    const bool tintAll = useViewTint || (waterRoom == TR::NO_ROOM && Core::mModel.getPos().y >= waterHeight);
++                    const FFPWorldLighting::ModelWater water{ *level, waterRoom, WATER_TINT, tintAll };
+                     if (doorLights || (door && doorPortalLight)) {
+                         const int doorShade = models[modelIndex].hasBakedVertexShades
+                             ? min(instanceShade, int(FFPModelLighting::ShadeMax)) : -1;
+-                        if (drawDoorLight(range, doorLights, doorShade, useRoomAmbient, submerged))
++                        if (drawDoorLight(range, doorLights, doorShade, useRoomAmbient, water))
+                             continue;
+                     }
+                     if (Core::pass == Core::passCompose && level->version == TR::VER_TR1_PC &&
+-                        instanceShade >= 0 && waterRoom == TR::NO_ROOM && (worldPickup || models[modelIndex].hasBakedVertexShades) &&
++                        instanceShade >= 0 && (worldPickup || models[modelIndex].hasBakedVertexShades) &&
+                         modelLighting.draw(*mesh, range, min(instanceShade, int(FFPModelLighting::ShadeMax)),
+-                                           worldPickup, submerged ? &WATER_TINT : NULL))
++                                           worldPickup, water))
+                         continue;
+-                    const bool waterTint = waterRoom != TR::NO_ROOM || submerged;
+                     if (muzzleLights && ordinaryModelLighting.draw(*mesh, range, muzzleLights, ordinaryLights,
+-                            ambientOnly, waterTint ? &WATER_TINT : NULL, *level, waterRoom))
++                            ambientOnly, water))
+                         continue;
+-                    if (Core::pass == Core::passCompose && (ambientOnly || waterTint)) {
+-                        vec3 modulation = waterTint ? WATER_TINT : vec3(1.0f);
+-                        if (ambientOnly)
+-                            modulation *= clamp(Core::active.material.y, 0.0f, 1.0f);
+-                        if (FFPWorldLighting::drawModelTint(*mesh, range, roomLightingColors, modulation, *level, waterRoom))
++                    if (Core::pass == Core::passCompose && (ambientOnly || water.active())) {
++                        const float ambient = ambientOnly ? clamp(Core::active.material.y, 0.0f, 1.0f) : 1.0f;
++                        if (FFPWorldLighting::drawModelTint(*mesh, range, roomLightingColors, ambient, water))
+                             continue;
+                     }
+                 #endif

@@ -73,8 +73,11 @@ between different versions of the follow-up patch.
 - Adds waterline distortion across wet and dry room boundaries and projects animated caustics onto
   submerged geometry and models. Set `OPENLARA_WATERLINE_BEND=0` to disable the geometry bend.
 - Distance-based crystal simplification and opaque room range culling reduce submission overhead.
-  To try the measured room culling modes when starting the port from a shell, use
-  `OPENLARA_AUDIT_CULL_ROOM_RANGES=trim` and `OPENLARA_AUDIT_UNION_COVERED_OPAQUE=1`.
+  The launcher enables opaque range trimming and portal coverage culling by default. Set
+  `OPENLARA_AUDIT_CULL_ROOM_RANGES=0` or `OPENLARA_AUDIT_UNION_COVERED_OPAQUE=0` to disable either.
+  Drivers with indexed-triangle scissor rejection also honor `PND_SOA_SCISSOR=cull` (default) or `0` (off).
+- TR1 PC room surfaces use the authored light levels on fixed-function hardware with texture combiners.
+  Set `OPENLARA_TR1_ROOM_GAIN=0` to use the previous room shading.
 
 Shadow dithering is optional. Put `enabled=1` in
 `/media/fat/pinedra/settings/openlara-shadow-dither.cfg` and relaunch Tomb Raider. Set `enabled=0` to turn

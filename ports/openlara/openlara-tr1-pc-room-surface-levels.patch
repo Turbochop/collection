@@ -1,0 +1,254 @@
+diff --git a/src/ffp_world_lighting.h b/src/ffp_world_lighting.h
+index 1ae1317..db0827e 100644
+--- a/src/ffp_world_lighting.h
++++ b/src/ffp_world_lighting.h
+@@ -4,6 +4,57 @@
+ #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+ 
+ namespace FFPWorldLighting {
++    bool configureRoomTextureGain() {
++        const char *option = getenv("OPENLARA_TR1_ROOM_GAIN");
++        if (option && strcmp(option, "0") == 0)
++            return false;
++        if (!GAPI::extSupport("GL_ARB_texture_env_combine") && !GAPI::extSupport("GL_EXT_texture_env_combine"))
++            return false;
++
++        // FFP binds its diffuse texture on unit zero. Leave ordinary draws in MODULATE.
++        GLint unit = GL_TEXTURE0;
++        glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
++        glActiveTexture(GL_TEXTURE0);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_MODULATE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_TEXTURE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_RGB, GL_PRIMARY_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_RGB, GL_SRC_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, 2);
++        glTexEnvi(GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_MODULATE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_TEXTURE);
++        glTexEnvi(GL_TEXTURE_ENV, GL_SOURCE1_ALPHA, GL_PRIMARY_COLOR);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA);
++        glTexEnvi(GL_TEXTURE_ENV, GL_OPERAND1_ALPHA, GL_SRC_ALPHA);
++        glTexEnvi(GL_TEXTURE_ENV, GL_ALPHA_SCALE, 1);
++        glActiveTexture(unit);
++        return true;
++    }
++
++    struct RoomTextureGain {
++        bool enabled;
++        bool active = false;
++
++        RoomTextureGain(bool enabled) : enabled(enabled) {
++            if (enabled) {
++                GLint mode = GL_MODULATE;
++                glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &mode);
++                this->enabled = mode == GL_MODULATE;
++            }
++        }
++
++        bool set(bool gain) {
++            gain = enabled && gain;
++            if (gain != active) {
++                glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, gain ? GL_COMBINE : GL_MODULATE);
++                active = gain;
++            }
++            return active;
++        }
++
++        ~RoomTextureGain() { set(false); }
++    };
++
+     // The shader's attenuation uses one world-space radius and reaches zero at its edge.
+     float pointWeight(const vec3 &direction, const vec3 &normal, float inverseRadius, bool finiteRadius) {
+         const float distanceSquared = direction.length2();
+@@ -104,7 +155,7 @@ namespace FFPWorldLighting {
+     }
+ 
+     ubyte4 color(const Vertex &v, const vec3 &position, uint32 muzzleMask, uint32 receiverMask,
+-                 float ambient, const vec3 *waterTint, bool &lit, bool waterCaustics = true) {
++                 float ambient, const vec3 *waterTint, bool &lit, bool waterCaustics, bool roomGain) {
+         // The fixed-function room color already includes the baked light, and the vertex
+         // albedo for untextured static props. Only the transient contribution is added.
+         const vec3 baked(v.light.x, v.light.y, v.light.z);
+@@ -130,7 +181,9 @@ namespace FFPWorldLighting {
+         lit |= muzzle != 0.0f;
+         const float bakedScale = hasOrdinaryLight ? ambient : 1.0f;
+         const vec3 causticScale = waterTint && waterCaustics ? caustics(position, Core::params.x) : vec3(1.0f);
+-        vec3 rgb = baked * (ordinary + causticScale * bakedScale) + albedo * muzzle * 255.0f;
++        // The combiner raises baked room shading, while muzzle intensity stays in its original range.
++        const float muzzleScale = roomGain ? 127.5f : 255.0f;
++        vec3 rgb = baked * (ordinary + causticScale * bakedScale) + albedo * muzzle * muzzleScale;
+         if (waterTint)
+             rgb *= *waterTint;
+         return ubyte4(uint8(clamp(rgb.x, 0.0f, 255.0f) + 0.5f),
+@@ -166,7 +219,7 @@ namespace FFPWorldLighting {
+ 
+     bool draw(GAPI::Mesh &mesh, const MeshRange &range, uint32 muzzleMask,
+               uint32 receiverMask, Array<ubyte4> &colors, const vec3 *waterTint = NULL,
+-              bool waterCaustics = true, const vec3 *positions = NULL) {
++              bool waterCaustics = true, const vec3 *positions = NULL, bool roomGain = false) {
+         if (!mesh.iBuffer || !mesh.vBuffer || !range.iCount)
+             return false;
+         if (!receiverMask && !waterTint) {
+@@ -186,7 +239,7 @@ namespace FFPWorldLighting {
+             for (int i = first; i <= last; ++i) {
+                 const Vertex &v = vertices[i];
+                 const vec3 position = offset + vec3(v.coord.x, v.coord.y, v.coord.z);
+-                colors[i] = color(v, position, muzzleMask, receiverMask, ambient, waterTint, lit, waterCaustics);
++                colors[i] = color(v, position, muzzleMask, receiverMask, ambient, waterTint, lit, waterCaustics, roomGain);
+             }
+         }
+         if (!lit) {
+diff --git a/src/mesh.h b/src/mesh.h
+index 071b441..a026039 100644
+--- a/src/mesh.h
++++ b/src/mesh.h
+@@ -167,6 +167,7 @@ struct MeshBuilder {
+         int iStart, iEnd, vStart, vEnd, slot;
+     };
+     Geometry ridgeGeometry;
++    int ridgeSurfaceStart = 0;
+     bool suppressRidgeCapture = false;
+ #endif
+ 
+@@ -178,6 +179,7 @@ struct MeshBuilder {
+     struct RoomRange {
+         Geometry  geometry[3]; // opaque, double-side alpha, additive
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        int surfaceEnd[3]; // static meshes can share the last room surface range
+         Array<Box> opaqueBounds;
+         Array<Box> opaqueChunks;
+         Array<int> opaqueChunkStart;
+@@ -197,6 +199,8 @@ struct MeshBuilder {
+             swap(waterVolume, other.waterVolume);
+             swap(split, other.split);
+         #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++            for (int i = 0; i < COUNT(surfaceEnd); ++i)
++                swap(surfaceEnd[i], other.surfaceEnd[i]);
+             // Array copies share storage. Swap ownership without copying.
+             swapStorage(opaqueBounds, other.opaqueBounds);
+             swapStorage(opaqueChunks, other.opaqueChunks);
+@@ -235,6 +239,7 @@ struct MeshBuilder {
+     int transparent;
+ 
+     #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        bool roomSurfaceGain = false;
+         Array<ubyte4> roomLightingColors{0};
+         FFPModelLighting::Cache modelLighting;
+         FFPModelLighting::OrdinaryCache ordinaryModelLighting;
+@@ -345,6 +350,9 @@ struct MeshBuilder {
+ #endif
+ 
+     MeshBuilder(TR::Level *level, Texture *atlas) : atlas(atlas), level(level) {
++    #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++        roomSurfaceGain = level->version == TR::VER_TR1_PC && FFPWorldLighting::configureRoomTextureGain();
++    #endif
+         dynMesh = new Mesh(NULL, COUNT(dynIndices), NULL, COUNT(dynVertices), 1, true);
+         dynRange.vStart = 0;
+         dynRange.iStart = 0;
+@@ -538,6 +546,9 @@ struct MeshBuilder {
+                 );
+ 
+             // static meshes
++            #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
++                range.surfaceEnd[transp] = iCount;
++            #endif
+             #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL) && defined(SPLIT_BY_TILE)
+                 const int staticIndexStart = iCount;
+                 const int staticVertexStart = vCount;
+@@ -1316,6 +1327,7 @@ struct MeshBuilder {
+             LOG("OPENLARA_RIDGE_GUARD fallback=geometry faces=%zu\n", faces.size());
+             return;
+         }
++        ridgeSurfaceStart = firstIndex;
+         LOG("OPENLARA_RIDGE_GUARD active=1 room=0 faces=%zu alternate_ranges=%d extra_vertices=%d extra_indices=%d\n",
+             faces.size(), ridgeGeometry.count, vCount - firstVertex, iCount - firstIndex);
+     }
+@@ -1931,7 +1943,7 @@ struct MeshBuilder {
+ 
+     void renderBuffer(Index *indices, int iCount, Vertex *vertices, int vCount,
+                       uint32 muzzleMask = 0, uint32 receiverMask = 0, const vec3 *waterTint = NULL,
+-                      bool waterCaustics = false, bool bend = false) {
++                      bool waterCaustics = false, bool bend = false, bool roomGain = false) {
+         if (iCount <= 0) return;
+ 
+         dynRange.iStart = 0;
+@@ -1941,7 +1953,7 @@ struct MeshBuilder {
+     #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+         const vec3 *positions = bend ? FFPWaterline::rangePositions(*dynMesh, dynRange, waterlineOffsets, waterlinePositions) : NULL;
+         if (FFPWorldLighting::draw(*dynMesh, dynRange, muzzleMask, receiverMask, roomLightingColors,
+-                                   waterTint, waterCaustics, positions))
++                                   waterTint, waterCaustics, positions, roomGain))
+             return;
+     #endif
+         dynMesh->render(dynRange);
+@@ -1987,6 +1999,15 @@ struct MeshBuilder {
+                           Core::viewport.z > 0 && Core::viewport.w > 0 &&
+                           Core::scissor.z > 0 && Core::scissor.w > 0 && bounds.length == geom.count && geom.count;
+         RoomClip clip(cull);
++        FFPWorldLighting::RoomTextureGain surfaceGain(roomSurfaceGain && transparent < 2 && Core::pass == Core::passCompose);
++        const int surfaceEnd = rooms[roomIndex].surfaceEnd[transparent];
++        const auto drawRange = [&](const MeshRange &range, bool surface) {
++            const bool gain = surfaceGain.set(surface);
++            const vec3 *positions = bend ? FFPWaterline::rangePositions(*mesh, range, waterlineOffsets, waterlinePositions) : NULL;
++            if (!FFPWorldLighting::draw(*mesh, range, muzzleMask, receiverMask, roomLightingColors,
++                                        waterTint, waterCaustics, positions, gain))
++                mesh->render(range);
++        };
+     #endif
+         for (int i = 0; i < geom.count; i++) {
+         #if defined(FFP) && defined(_SDL2_OPENGL) && defined(_GAPI_GL)
+@@ -2022,16 +2043,32 @@ struct MeshBuilder {
+         #endif
+ 
+         #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
+-            const vec3 *positions = bend ? FFPWaterline::rangePositions(*mesh, range, waterlineOffsets, waterlinePositions) : NULL;
+-            if (FFPWorldLighting::draw(*mesh, range, muzzleMask, receiverMask, roomLightingColors,
+-                                       waterTint, waterCaustics, positions))
+-                continue;
++            bool surface = range.iStart < surfaceEnd;
++        #ifdef OPENLARA_FFP_WORLD_MIPS
++            surface |= padded && range.iStart >= ridgeSurfaceStart;
+         #endif
++            if (surfaceGain.enabled && range.iStart < surfaceEnd && range.iStart + range.iCount > surfaceEnd) {
++                // The final surface page can also contain static props. Keep their original shade.
++                MeshRange faces = range;
++                faces.iCount = surfaceEnd - range.iStart;
++                drawRange(faces, true);
++                range.iStart = surfaceEnd;
++                range.iCount -= faces.iCount;
++                surface = false;
++            }
++            drawRange(range, surface);
++        #else
+             mesh->render(range);
++        #endif
+         }
+ 
+         Dynamic &dyn = rooms[roomIndex].dynamic[transparent];
+         if (dyn.count) {
++        #if defined(FFP) && defined(_GAPI_GL) && defined(_SDL2_OPENGL)
++            const bool dynamicGain = surfaceGain.set(true);
++        #else
++            const bool dynamicGain = false;
++        #endif
+         #ifdef SPLIT_BY_TILE
+             uint16 tile = 0xFFFF, clut = 0xFFFF;
+         #endif
+@@ -2050,7 +2087,7 @@ struct MeshBuilder {
+                     #endif
+                         ) {
+                         bindRoomGeometryTile(tile, clut);
+-                        renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics, bend);
++                        renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics, bend, dynamicGain);
+                         tile = t.tile;
+                         clut = t.clut;
+                         iCount = 0;
+@@ -2073,7 +2110,7 @@ struct MeshBuilder {
+             #ifdef SPLIT_BY_TILE
+                 bindRoomGeometryTile(tile, clut);
+             #endif
+-                renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics, bend);
++                renderBuffer(dynIndices, iCount, dynVertices, vCount, muzzleMask, receiverMask, waterTint, waterCaustics, bend, dynamicGain);
+             }
+         }
+     }

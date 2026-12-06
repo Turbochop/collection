@@ -42,6 +42,7 @@ PATCHES=(
     openlara-glyph-texel-centers.patch
     openlara-lara-room-ambient.patch
     openlara-static-baked-shading.patch
+    openlara-tr1-pc-room-surface-levels.patch
 )
 
 [ -d "$W/OpenLara" ] || git clone -q https://github.com/XProger/OpenLara.git "$W/OpenLara"

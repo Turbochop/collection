@@ -7,6 +7,11 @@
 cd "$(dirname "$0")"
 export LD_LIBRARY_PATH=/media/fat/pinedra/lib
 [ -f /media/fat/pinedra/settings.sh ] && . /media/fat/pinedra/settings.sh "${PND_GAME:-openlara}"
+# Cull opaque room geometry outside the view or covered by another portal.
+export OPENLARA_AUDIT_CULL_ROOM_RANGES="${OPENLARA_AUDIT_CULL_ROOM_RANGES:-trim}"
+export OPENLARA_AUDIT_UNION_COVERED_OPAQUE="${OPENLARA_AUDIT_UNION_COVERED_OPAQUE:-1}"
+# Drivers supporting indexed-triangle scissor rejection read this at startup.
+export PND_SOA_SCISSOR="${PND_SOA_SCISSOR:-cull}"
 D=${pnd_data:-$PWD}
 [ "${pnd_data_ok-1}" ] || exit 1
 # the desktop SDL reports: the largest picture the core shows

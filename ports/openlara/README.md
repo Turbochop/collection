@@ -108,8 +108,8 @@ disc's boot ID before offering the import. The original install/openlara-ps1/ lo
 CHD import uses ARM chdman from Collection's config directory or the MiSTer Disc Tools
 installation. Collection installs the movies, loading art and selected audio cues alongside the
 PC levels. After success it removes the staged image and scratch files. Keep your original
-disc image elsewhere. When the PC campaign is already installed, open its Collection page after
-staging the media and choose Import PS1.
+disc image elsewhere. When the PC campaign is already installed, Launch asks whether to
+import the staged media or play now.
 
 Optional PlayStation media from your own disc goes in the Collection install folder under
 `openlara-ps1/`: `FMV/*.FMV`, `DELDATA/*.RAW`, and `audio/1/track_NN.wav`. Keep each movie's

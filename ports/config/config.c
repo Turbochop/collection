@@ -3898,12 +3898,12 @@ static void art_frame(void)
 static int can_inst[NGAMES];        /* rules, the engine there, the full game not (nothing or a demo), or
                                      * the full game without its music, or without its add-ons (0.19.0) */
 static int found_inst[NGAMES];      /* the install folder holds the game's files */
-static int ps1_inst[NGAMES];        /* optional media staged for the installed Tomb Raider */
 static int addon_inst[NGAMES];      /* the full game there, and add-ons for it in the install folder that
                                      * are not in its addons/ yet (Doom's, Doom II's: install_addons) */
 static int dlg_addons;              /* the dialog installs such add-ons */
 static int dlg = -1;                /* the install dialog's game, -1 closed */
 static int dlg_demo;                /* the dialog downloads the game's demo (install_demo) */
+static int dlg_ps1_launch, dlg_ps1_choice; /* optional media offered before launching Tomb Raider */
 static int dlg_wait;                /* frames before the scan: the dialog says it looks first (a new
                                      * setup file is innoextract's to read, and the scan blocks) */
 static inst_plan plan;
@@ -4016,20 +4016,27 @@ static int partial(int g)
 /* the full game there, its music not: the install row is the music's */
 static int music_missing(int g) { return GAMES[g].music && gs[g].data == 0 && !gs[g].music; }
 
-static void scan_ps1_offer(int g)
+static int ps1_media_in_plan(const inst_plan *p)
 {
-    ps1_inst[g] = 0;
+    if (!p->complete)
+        return 0;
+    if (*p->ps1_image)
+        return 1;
+    for (int i = 0; i < p->nfiles; i++)
+        if (p->files[i].inst < 0 && strcasestr(p->files[i].src, "/openlara-ps1/"))
+            return 1;
+    return 0;
+}
+
+static int launch_has_ps1(int g)
+{
     if (!ready(g) || strcmp(GAMES[g].id, "openlara"))
-        return;
+        return 0;
     inst_plan p;
     install_scan(root, GAMES[g].id, GAMES[g].dir, &p);
-    if (p.complete) {
-        ps1_inst[g] = *p.ps1_image != 0;
-        for (int i = 0; !ps1_inst[g] && i < p.nfiles; i++)
-            if (p.files[i].inst < 0 && strcasestr(p.files[i].src, "/openlara-ps1/"))
-                ps1_inst[g] = 1;
-    }
+    int found = ps1_media_in_plan(&p);
     install_free(&p);
+    return found;
 }
 
 static void install_state(void)
@@ -4041,7 +4048,6 @@ static void install_state(void)
                       (gs[g].data < 0 || partial(g) || music_missing(g) || main_more(g));
         found_inst[g] = 0;
         addon_inst[g] = 0;
-        scan_ps1_offer(g);
         if (can_inst[g] && install_known(GAMES[g].id)) {
             inst_plan p;
             install_scan(root, GAMES[g].id, GAMES[g].dir, &p);
@@ -4108,6 +4114,7 @@ static void dlg_open(int g)
 {
     dlg = g;
     dlg_demo = 0;
+    dlg_ps1_launch = 0;
     dlg_addons = addon_inst[g];
     t_dlg = now;
     atomic_store(&iprog.state, 0);
@@ -4135,6 +4142,7 @@ static void dlg_close(void)
 {
     dlg = -1;
     dlg_demo = 0;
+    dlg_ps1_launch = 0;
     dlg_addons = 0;
     dlg_wait = 0;
     install_free(&plan);
@@ -4999,7 +5007,7 @@ static int keep_open, keep_closing, keep_row, keep_was;
 static float t_keep, t_keep_close;
 static void keep_back(void);
 
-static void play(int g)
+static void play_now(int g)
 {
     if (!gs[g].installed && gs[g].avail && (gs[g].data >= 0 || data_free(g))) {
         /* its program first, then this again; an update of a port set up in an older version than the
@@ -5034,6 +5042,17 @@ static void play(int g)
     warn_g = -1;
     play_game = g;
     t_exit = now;
+}
+
+static void play(int g)
+{
+    if (launch_has_ps1(g)) {
+        dlg_open(g);
+        dlg_ps1_launch = 1;
+        dlg_ps1_choice = 0;         /* Play now is the safe default. */
+        return;
+    }
+    play_now(g);
 }
 
 /* the screen for the screen setting */
@@ -5978,7 +5997,7 @@ static void action(int a)
             }
             warn_g = -1;
             if (ok && warn_btn == 2)
-                play(g);
+                play_now(g);
         }
         return;
     }
@@ -5990,7 +6009,7 @@ static void action(int a)
             int g = dlg;
             if (a == A_OK || a == A_PLAY) {
                 dlg_close();
-                play(g);
+                play_now(g);
             } else if (a == A_BACK) {
                 dlg_close();
             }
@@ -6007,6 +6026,20 @@ static void action(int a)
             dlg_scroll += (a == A_UP ? -DESC_STEP : DESC_STEP) * ui_line_height(F_BODY);
         else if (dlg_wait)
             ;                               /* still looking */
+        else if (dlg_ps1_launch && st == 0) {
+            int can_import = ps1_media_in_plan(&plan) && !plan.ps1_multiple;
+            if (a == A_LEFT || a == A_RIGHT)
+                dlg_ps1_choice = a == A_RIGHT && can_import;
+            else if (a == A_OK || a == A_PLAY) {
+                if (dlg_ps1_choice && can_import)
+                    install_start(&plan, root, now);
+                else {
+                    int g = dlg;
+                    dlg_close();
+                    play_now(g);
+                }
+            }
+        }
         else if ((a == A_OK || a == A_PLAY) && st == 0 && plan.complete && (plan.nfiles || *plan.ps1_image)) {
             install_start(&plan, root, now);
         }
@@ -6110,7 +6143,6 @@ static void action(int a)
         else if (a == A_DOWN && sel / c < (nshown - 1) / c)
             sel = nshown - 1;           /* the last row, shorter: its last picture */
         else if (a == A_OK) {
-            scan_ps1_offer(g);
             gmode = 1, gbtn = 0, sm_btn = 0, sm_set = 0;
             g_open(1);
             tv_ask();                   /* the TV as it is now, for Frame rate */
@@ -6121,24 +6153,20 @@ static void action(int a)
         return;
     }
     if (gmode == 1) {
-        /* Optional import or update sits between Launch and Settings. */
-        int middle = ps1_inst[g] || main_newer(g);
-        if (gbtn == 2 && !middle)
+        /* Launch, an optional port update, and Settings. */
+        int upd = main_newer(g);
+        if (gbtn == 2 && !upd)
             gbtn = 0;
         if (a == A_LEFT)
-            gbtn = gbtn == 1 && middle ? 2 : 0;
+            gbtn = gbtn == 1 && upd ? 2 : 0;
         else if (a == A_RIGHT && gbtn == 0)
-            gbtn = middle ? 2 : 1;
+            gbtn = upd ? 2 : 1;
         else if (a == A_RIGHT && gbtn == 2)
             gbtn = 1;
         else if (gbtn == 1 && (a == A_OK || a == A_RIGHT))
             gmode = 2, row = 0, sm_row = 0, fbtn = 0;
-        else if (gbtn == 2 && a == A_OK) {
-            if (ps1_inst[g])
-                dlg_open(g);
-            else
-                eng_start(g, ENG_UPDATE);
-        }
+        else if (gbtn == 2 && a == A_OK)
+            eng_start(g, ENG_UPDATE);
         else if (a == A_OK || a == A_PLAY)
             play(g);                    /* also opens the install dialog of a game without its files */
         else if ((a == A_UP || a == A_DOWN) && desc_most > 0)
@@ -6730,15 +6758,15 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
     int active, kind;
     const char *lab = primary_label(g, &active, &kind);
     float bh = compact ? 44 : 54, gap = compact ? 10 : 14;
-    int ps1 = ps1_inst[g], middle = ps1 || main_newer(g);
-    if (gbtn == 2 && !middle)
+    int upd = main_newer(g);
+    if (gbtn == 2 && !upd)
         gbtn = 0;
-    float w0 = middle ? (w - 2 * gap) * (ps1 ? 0.35f : 0.40f) : (w - gap) * 0.6f;
-    float wu = middle ? (w - 2 * gap) * (ps1 ? 0.35f : 0.27f) : 0, xu = x + w0 + gap;
-    float x1 = middle ? xu + wu + gap : x + w0 + gap, w1 = x + w - x1;
+    float w0 = upd ? (w - 2 * gap) * 0.40f : (w - gap) * 0.6f;
+    float wu = upd ? (w - 2 * gap) * 0.27f : 0, xu = x + w0 + gap;
+    float x1 = upd ? xu + wu + gap : x + w0 + gap, w1 = x + w - x1;
     int f = compact ? F_BODY : F_ROW;
-    /* the focus's place: Launch, the optional middle button, then Settings */
-    int pos = gbtn == 0 ? 0 : gbtn == 2 ? 1 : middle ? 2 : 1;
+    /* the focus's place: Launch, an optional update, then Settings */
+    int pos = gbtn == 0 ? 0 : gbtn == 2 ? 1 : upd ? 2 : 1;
     sm_btn = sm(sm_btn, (float)pos, dt, 20);
     /* the primary: yellow, glowing, an icon before its label */
     if (active) {
@@ -6774,24 +6802,20 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
         ui_rect(gx + (i == 0 ? 9 : i < 0 ? 3 : 6) - 1.5f, gy + i * 6 - 3, 3, 6, ic);
     }
     ui_text(f, gx + 24, y + (bh - ui_line_height(f)) / 2 - 1, "Settings", open ? C(P_BACKGROUND, a) : C(P_TEXT, a), 0);
-    if (middle) {
-        /* Optional import or update: yellow on near black, with an arrow into a tray. */
+    if (upd) {
         ui_rect(xu, y, wu, bh, C(P_PANEL, 0.9f * a));
         ui_rect_outline(xu, y, wu, bh, 2, C(P_ACCENT, 0.85f * a));
-        float icon = ps1 ? 0 : 24;
-        const char *ul = fit(f, ps1 ? "Import PS1" : "Update", wu - icon - 10);
-        float tw = ui_text_width(f, ul), ix = xu + wu / 2 - (tw + icon) / 2, my = y + bh / 2, ax = ix + 8;
+        const char *ul = fit(f, "Update", wu - 34);
+        float tw = ui_text_width(f, ul), ix = xu + wu / 2 - (tw + 24) / 2, my = y + bh / 2, ax = ix + 8;
         col uc = C(P_ACCENT, a);
-        if (!ps1) {
-            ui_rect(ax - 2, my - 11, 4, 11, uc);
-            ui_tri(ax - 7, my - 2, ax + 7, my - 2, ax, my + 6, uc);
-            ui_rect(ax - 9, my + 8, 18, 3, uc);
-        }
-        ui_text(f, ix + icon, y + (bh - ui_line_height(f)) / 2 - 1, ul, uc, 0);
+        ui_rect(ax - 2, my - 11, 4, 11, uc);
+        ui_tri(ax - 7, my - 2, ax + 7, my - 2, ax, my + 6, uc);
+        ui_rect(ax - 9, my + 8, 18, 3, uc);
+        ui_text(f, ix + 24, y + (bh - ui_line_height(f)) / 2 - 1, ul, uc, 0);
     }
     if (gmode == 1) {
         /* between the buttons' places as sm_btn moves */
-        float bx[3] = { x, middle ? xu : x1, x1 }, bw[3] = { w0, middle ? wu : w1, w1 };
+        float bx[3] = { x, upd ? xu : x1, x1 }, bw[3] = { w0, upd ? wu : w1, w1 };
         int k = sm_btn < 1 ? 0 : 1;
         float t = fminf(1, fmaxf(0, sm_btn - k));
         float fx = bx[k] + (bx[k + 1] - bx[k]) * t, fw = bw[k] + (bw[k + 1] - bw[k]) * t;
@@ -6802,8 +6826,6 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
         char help[200], sz[32];
         if (gbtn == 1)
             snprintf(help, sizeof help, "Resolution, vsync, FPS counter and frame rate for this game.");
-        else if (gbtn == 2 && ps1)
-            snprintf(help, sizeof help, "Adds the staged PlayStation movies, music and loading screens to this PC install.");
         else if (gbtn == 2)
             snprintf(help, sizeof help, "Downloads %s %s from GitHub and updates %s with it (saves and settings "
                      "stay).", GAMES[g].port, gl_of(g) ? gl_of(g)->a.tag : "?", gs[g].hver);
@@ -7381,7 +7403,9 @@ static void install_dialog(float dt)
     float px = x + (compact ? 20 : 32), iw = w - (compact ? 40 : 64), ty = y + (compact ? 16 : 24);
     int tf = compact ? F_HEAD : F_TITLE;
     char t[INST_PATH + 256], s1[64], s2[64];
-    if (st == 1)
+    if (dlg_ps1_launch && st == 0)
+        snprintf(t, sizeof t, "Import PlayStation media?");
+    else if (st == 1)
         snprintf(t, sizeof t, dlg_demo ? dl_full(g) ? "Downloading the game" : "Downloading the demo"
                  : dlg_addons ? "Installing the add-ons" : "Installing game files");
     else if (dlg_addons)
@@ -7434,6 +7458,11 @@ static void install_dialog(float dt)
     }
     if (st == 0 && dlg_wait) {
         ui_text(F_BODY, px, cy0, "Checking the install folder ...", C(P_TEXT, a), 0);
+        return;
+    }
+    if (st == 0 && dlg_ps1_launch && !ps1_media_in_plan(&plan)) {
+        ui_text_wrap(F_BODY, px, cy0, "No verified PlayStation media is staged.", C(P_TEXT, a), iw);
+        button(px, by, ui_text_width(F_ROW, "Play now") + 80, bh, "Play now", a, 1);
         return;
     }
     if (st == 0 && !(plan.complete && (plan.nfiles || *plan.ps1_image))) {
@@ -7604,7 +7633,13 @@ static void install_dialog(float dt)
                 "card%s.", ft);
         }
         ui_text_wrap(F_SMALL, px, yy + 6, t, C(low ? P_ACCENT : P_TEXT, (low ? 1 : 0.62f) * a), iw);
-        button(px, by, ui_text_width(F_ROW, "Install") + 80, bh, "Install", a, 1);
+        if (dlg_ps1_launch) {
+            float bw = ui_text_width(F_ROW, "Play now") + 80;
+            button(px, by, bw, bh, "Play now", a, !dlg_ps1_choice || plan.ps1_multiple);
+            if (!plan.ps1_multiple)
+                button(px + bw + 16, by, ui_text_width(F_ROW, "Import PS1") + 80, bh, "Import PS1", a, dlg_ps1_choice);
+        } else
+            button(px, by, ui_text_width(F_ROW, "Install") + 80, bh, "Install", a, 1);
         return;
     }
 

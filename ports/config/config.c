@@ -7370,7 +7370,7 @@ static void error_screen(void)
 
 static void install_dialog(float dt)
 {
-    static const char ps1_option[] = "Optional: put a USA PlayStation CHD or CUE/BIN in install/openlara-ps1 for its movies, music and loading screens.";
+    static const char ps1_option[] = "Optional: put a USA Tomb Raider PlayStation CHD or CUE/BIN beside the GOG setup in the install folder for its movies, music and loading screens.";
     int g = dlg, st = atomic_load(&iprog.state);
     int openlara = !strcmp(GAMES[g].id, "openlara");
     const char *ps1_name = strrchr(plan.ps1_image, '/');
@@ -7552,7 +7552,7 @@ static void install_dialog(float dt)
         yy += ui_text_wrap(F_BODY, px, yy, t, C(P_TEXT, 0.9f * a), iw);
         if (openlara) {
             if (plan.ps1_multiple)
-                yy += ui_text_wrap(F_SMALL, px, yy, "Leave one CHD or CUE/BIN set in install/openlara-ps1.", C(P_ACCENT, a), iw);
+                yy += ui_text_wrap(F_SMALL, px, yy, "Leave one verified Tomb Raider disc image in the install folder.", C(P_ACCENT, a), iw);
             else if (*ps1_name) {
                 snprintf(t, sizeof t, "About %d MB installed with PlayStation media.", INST_OPENLARA_HYBRID_MB);
                 yy += ui_text_wrap(F_SMALL, px, yy, t, C(P_TEXT, 0.8f * a), iw);

@@ -26,6 +26,8 @@ int main(int argc, char **argv)
             s += strlen(root);
         printf("  %s -> %s\n", s, p.files[i].dst + strlen(root));
     }
+    if (*p.ps1_image)
+        printf("PlayStation disc: %s%s\n", p.ps1_image, p.ps1_multiple ? " (multiple matches)" : "");
     char w1[512], w2[512];
     int n = install_ways(game, w1, sizeof w1, w2, sizeof w2);
     printf("%s\n1: %s\n%s%s\nabout %d MB\n", install_sold(game), w1, n > 1 ? "2: " : "", n > 1 ? w2 : "", install_size_mb(game));

@@ -17,7 +17,7 @@
 #define lstat _stat64
 #endif
 
-enum { SECTOR = 2352, PAYLOAD = 2048, MAX_TRACKS = 99 };
+enum { SECTOR = 2352, CHD_FRAME = 2448, PAYLOAD = 2048, MAX_TRACKS = 99 };
 typedef struct {
     int file, start, end, audio;
 } track;
@@ -120,12 +120,12 @@ static int read_cue(const char *cue, tr1psx_files *files, track *tracks)
 
 typedef struct {
     FILE *fp;
-    uint32_t base, sectors;
+    uint32_t base, sectors, stride;
 } data_track;
 
 static int sector_at(data_track *t, uint32_t lba, unsigned char *out)
 {
-    return lba < t->sectors && !fseeko(t->fp, (int64_t)(t->base + lba) * SECTOR, SEEK_SET) &&
+    return lba < t->sectors && !fseeko(t->fp, (int64_t)(t->base + lba) * t->stride, SEEK_SET) &&
            fread(out, 1, SECTOR, t->fp) == SECTOR;
 }
 
@@ -165,7 +165,7 @@ static int walk(data_track *t, const entry *dir, entry_fn fn, void *arg)
                 if (!isalnum((unsigned char)*c) && !strchr("_.", *c))
                     return 0;
             }
-            if (e.lba >= t->sectors || !fn(t, &e, arg))
+            if (!fn(t, &e, arg))
                 return 0;
         }
     }
@@ -175,7 +175,7 @@ static int walk(data_track *t, const entry *dir, entry_fn fn, void *arg)
 typedef struct {
     const char *out;
     entry fmv, deldata;
-    int usa, movies;
+    int usa, executable, movies;
     void (*report)(const char *name);
 } media;
 
@@ -186,6 +186,8 @@ static int catalogue(data_track *t, const entry *e, void *arg)
         m->fmv = *e;
     else if (e->dir && !strcmp(e->name, "DELDATA"))
         m->deldata = *e;
+    else if (!e->dir && !strcmp(e->name, "SLUS_001.52"))
+        m->executable = 1;
     else if (!e->dir && !strcmp(e->name, "SYSTEM.CNF") && e->size < PAYLOAD) {
         unsigned char raw[SECTOR];
         if (!sector_at(t, e->lba, raw))
@@ -198,10 +200,62 @@ static int catalogue(data_track *t, const entry *e, void *arg)
     return 1;
 }
 
+static int is_usa_disc(data_track *track, media *m)
+{
+    unsigned char raw[SECTOR];
+    if (!sector_at(track, 16, raw) || raw[15] != 2 || raw[24] != 1 || memcmp(raw + 25, "CD001", 5))
+        return 0;
+    entry root = { read32(raw + 182), read32(raw + 190), 1, {0} };
+    return walk(track, &root, catalogue, m) && m->usa && m->executable && m->fmv.dir && m->deldata.dir;
+}
+
+static int open_data_track(const char *cue, const tr1psx_files *files, const track *first, data_track *t)
+{
+    char path[TR1PSX_PATH];
+    if (!disc_path(path, sizeof path, cue, files->name[first->file]))
+        return 0;
+    *t = (data_track){ fopen(path, "rb"), (uint32_t)first->start,
+                       (uint32_t)(first->end - first->start), SECTOR };
+    return t->fp != NULL;
+}
+
+int tr1psx_is_cue(const char *cue)
+{
+    tr1psx_files files = {0};
+    track tracks[MAX_TRACKS] = {{0}};
+    data_track t;
+    if (!read_cue(cue, &files, tracks) || !open_data_track(cue, &files, &tracks[0], &t))
+        return 0;
+    media m = {0};
+    int ok = is_usa_disc(&t, &m);
+    fclose(t.fp);
+    return ok;
+}
+
+int tr1psx_is_raw_probe(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) || st.st_size <= 0 || st.st_size % CHD_FRAME || st.st_size / CHD_FRAME > 1024)
+        return 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return 0;
+    uint32_t frames = (uint32_t)(st.st_size / CHD_FRAME);
+    int ok = 0;
+    /* Some CD images keep a first-track pregap in the raw frames. */
+    for (uint32_t base = 0; !ok && base <= 150 && base + 16 < frames; base++) {
+        data_track t = { fp, base, frames - base, CHD_FRAME };
+        media m = {0};
+        ok = is_usa_disc(&t, &m);
+    }
+    fclose(fp);
+    return ok;
+}
+
 static int extract_file(data_track *t, const entry *e, const char *out, int movie)
 {
     uint32_t sectors = e->size / PAYLOAD + (e->size % PAYLOAD != 0);
-    if (!sectors || sectors > t->sectors - e->lba)
+    if (!sectors || e->lba >= t->sectors || sectors > t->sectors - e->lba)
         return 0;
     char path[TR1PSX_PATH];
     int n = snprintf(path, sizeof path, "%s/%s/%s", out, movie ? "FMV" : "DELDATA", e->name);
@@ -281,27 +335,17 @@ const char *tr1psx_extract(const char *cue, const char *out, tr1psx_files *files
     memset(files, 0, sizeof *files);
     if (!read_cue(cue, files, tracks))
         return "Expected a complete USA Tomb Raider CUE/BIN image (one MODE2 track, 56 audio tracks)";
-    char path[TR1PSX_PATH];
-    if (!disc_path(path, sizeof path, cue, files->name[tracks[0].file]))
-        return "PlayStation image path is too long";
-    FILE *fp = fopen(path, "rb");
-    if (!fp)
+    data_track t;
+    if (!open_data_track(cue, files, &tracks[0], &t))
         return "Couldn't read the PlayStation data track";
-    data_track t = { fp, (uint32_t)tracks[0].start, (uint32_t)(tracks[0].end - tracks[0].start) };
     media m = { .out = out, .report = report };
-    unsigned char raw[SECTOR];
-    int ok = sector_at(&t, 16, raw) && raw[24] == 1 && !memcmp(raw + 25, "CD001", 5);
-    if (ok) {
-        entry root = { read32(raw + 182), read32(raw + 190), 1, {0} };
-        ok = walk(&t, &root, catalogue, &m);
-    }
     const char *error = NULL;
-    if (!ok || !m.usa)
+    if (!is_usa_disc(&t, &m))
         error = "The PlayStation disc isn't the supported USA Tomb Raider release (SLUS-00152)";
     else if (!walk(&t, &m.fmv, movie, &m) || m.movies != 10 ||
              !walk(&t, &m.deldata, art, &m))
         error = "Couldn't extract all PlayStation Tomb Raider movies and loading art";
-    fclose(fp);
+    fclose(t.fp);
     if (error)
         return error;
     /* Physical track numbers equal OpenLara's cue IDs for this verified edition.

@@ -38,3 +38,12 @@ grep -Fq "complete 1" "$T/add-media.log"
 "$T/insttest" "$T" openlara openlara "$T/tools" install
 test "$(cat "$T/openlara/FMV/CAFE.FMV")" = movie
 test "$(cat "$T/openlara/home/save-placeholder")" = saved
+
+# A filename cannot make another PlayStation game a Tomb Raider disc.
+${CC:-cc} -O1 -o "$T/disc-fixture" tests/tr1_disc_fixture.c
+"$T/disc-fixture" "$T/install" "Tomb Raider (USA)" "SLUS_999.99"
+"$T/disc-fixture" "$T/install" "My PS1 Backup" "SLUS_001.52"
+plan > "$T/disc-scan.log"
+grep -Fq "PlayStation disc: $T/install/My PS1 Backup.cue" "$T/disc-scan.log"
+if grep -Eq "PlayStation disc: .*Tomb Raider|multiple matches" "$T/disc-scan.log"; then exit 1; fi
+test -f "$T/install/Tomb Raider (USA).bin"

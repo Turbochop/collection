@@ -955,22 +955,121 @@ static void collect_all(const char *root)
     collect_setups();
 }
 
-/* An image under this title-specific staging folder is an explicit request to import it. */
-static void scan_tr1psx(const char *root, inst_plan *p)
+static int chdman_path(char *tool, size_t cap)
 {
-    char folder[PATHLEN], path[PATHLEN];
-    snprintf(folder, sizeof folder, "%s/install/openlara-ps1", root);
+    snprintf(tool, cap, "%s/chdman", tools);
+    if (access(tool, X_OK))
+        snprintf(tool, cap, "/media/fat/Scripts/.config/disctools/bin/chdman");
+    return !access(tool, X_OK);
+}
+
+/* Classify a likely CD CHD without unpacking the game or touching the staged source. */
+static int tr1_chd_probe(const char *path, const struct stat *st)
+{
+    static struct {
+        char path[PATHLEN];
+        struct timespec changed, modified;
+        off_t size;
+        int matched;
+    } cache[16];
+    static unsigned next;
+    char tool[PATHLEN];
+    if (!chdman_path(tool, sizeof tool))
+        return 0;
+    for (size_t i = 0; i < sizeof cache / sizeof cache[0]; i++)
+        if (cache[i].size == st->st_size && !strcmp(cache[i].path, path) &&
+            cache[i].modified.tv_sec == st->st_mtim.tv_sec && cache[i].modified.tv_nsec == st->st_mtim.tv_nsec &&
+            cache[i].changed.tv_sec == st->st_ctim.tv_sec && cache[i].changed.tv_nsec == st->st_ctim.tv_nsec)
+            return cache[i].matched;
+
+    unsigned char header[64];
+    FILE *in = fopen(path, "rb");
+    if (!in)
+        return 0;
+    int valid = fread(header, 1, sizeof header, in) == sizeof header &&
+                !memcmp(header, "MComprHD", 8) && !header[12] && !header[13] && !header[14];
+    fclose(in);
+    if (!valid || header[15] < 3 || header[15] > 5)
+        return 0;
+    int modern = header[15] == 5;
+    if (modern && memcmp(header + 60, "\x00\x00\x09\x90", 4)) /* CD units are 2448 bytes */
+        return 0;
+    uint64_t length = 0;
+    int offset = modern ? 32 : 28;
+    for (int i = 0; i < 8; i++)
+        length = (length << 8) | header[offset + i];
+    if (length < 17 * 2448 || length % 2448)
+        return 0;
+    const uint64_t limit = 1024 * 2448;
+    char bytes[32];
+    snprintf(bytes, sizeof bytes, "%llu", (unsigned long long)(length < limit ? length : limit));
+    char tmp[] = "/tmp/pnd-tr1-disc-XXXXXX";
+    int fd = mkstemp(tmp);
+    if (fd < 0)
+        return 0;
+    close(fd);
+    char *argv[] = { tool, "extractraw", "-i", (char *)path, "-o", tmp, "-f", "-ib", bytes, NULL };
+    posix_spawn_file_actions_t fa;
+    int result = posix_spawn_file_actions_init(&fa);
+    pid_t pid;
+    if (!result) {
+        result = posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+        if (!result)
+            result = posix_spawn_file_actions_adddup2(&fa, 1, 2);
+        if (!result)
+            result = posix_spawn(&pid, tool, &fa, NULL, argv, environ);
+        posix_spawn_file_actions_destroy(&fa);
+    }
+    int status = 0, checked = 0, matched = 0;
+    if (!result) {
+        pid_t got = 0;
+        for (int i = 0; i < 480 && got == 0; i++) {
+            got = waitpid(pid, &status, WNOHANG);
+            if (got < 0 && errno == EINTR)
+                got = 0;
+            if (!got)
+                usleep(25000);
+        }
+        if (!got) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR)
+                ;
+        }
+        checked = got == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (checked)
+            matched = tr1psx_is_raw_probe(tmp);
+    }
+    unlink(tmp);
+    if (checked) {
+        unsigned n = next++ % (sizeof cache / sizeof cache[0]);
+        snprintf(cache[n].path, sizeof cache[n].path, "%s", path);
+        cache[n].changed = st->st_ctim;
+        cache[n].modified = st->st_mtim;
+        cache[n].size = st->st_size;
+        cache[n].matched = matched;
+    }
+    return matched;
+}
+
+static void scan_tr1psx_dir(const char *folder, inst_plan *p)
+{
+    char path[PATHLEN];
     DIR *d = opendir(folder);
     if (!d)
         return;
     struct dirent *e;
     while ((e = readdir(d))) {
         const char *ext = strrchr(e->d_name, '.');
-        if (!ext || (strcasecmp(ext, ".cue") && strcasecmp(ext, ".chd")))
+        if (!ext)
+            continue;
+        int chd = !strcasecmp(ext, ".chd");
+        if (!chd && strcasecmp(ext, ".cue"))
             continue;
         struct stat st;
         int n = snprintf(path, sizeof path, "%s/%s", folder, e->d_name);
         if (n < 0 || (size_t)n >= sizeof path || lstat(path, &st) || !S_ISREG(st.st_mode))
+            continue;
+        if (!(chd ? tr1_chd_probe(path, &st) : st.st_size <= 128 * 1024 && tr1psx_is_cue(path)))
             continue;
         if (*p->ps1_image) {
             p->ps1_multiple = 1;
@@ -978,9 +1077,20 @@ static void scan_tr1psx(const char *root, inst_plan *p)
         }
         snprintf(p->ps1_image, sizeof p->ps1_image, "%s", path);
         /* The USA disc's WAVs and raw videos, plus the temporary BIN for CHD. */
-        p->unpack += (strcasecmp(ext, ".chd") ? 700ll : 1450ll) << 20;
+        p->unpack += (chd ? 1450ll : 700ll) << 20;
     }
     closedir(d);
+}
+
+static void scan_tr1psx(const char *root, inst_plan *p)
+{
+    char folder[PATHLEN];
+    snprintf(folder, sizeof folder, "%s/install", root);
+    scan_tr1psx_dir(folder, p);
+    if (!p->ps1_multiple) {
+        snprintf(folder, sizeof folder, "%s/install/openlara-ps1", root);
+        scan_tr1psx_dir(folder, p);
+    }
 }
 
 void install_scan(const char *root, const char *game_id, const char *dir, inst_plan *p)
@@ -2010,16 +2120,13 @@ static void report_tr1psx(const char *name)
 static int stage_tr1psx(const char *stage, tr1psx_files *files)
 {
     if (job->ps1_multiple)
-        return ps1_error("Leave one Tomb Raider CHD or CUE/BIN set in install/openlara-ps1");
+        return ps1_error("Leave just one verified Tomb Raider PlayStation disc image in the install folder");
     char path[PATHLEN], cue[PATHLEN], out[PATHLEN], tool[PATHLEN];
     int chd = !strcasecmp(strrchr(job->ps1_image, '.'), ".chd");
     atomic_store(&iprog.phase, 5);
     report_tr1psx(chd ? "Decompressing the CHD" : "Reading the CUE/BIN image");
     if (chd) {
-        snprintf(tool, sizeof tool, "%s/chdman", tools);
-        if (access(tool, X_OK))
-            snprintf(tool, sizeof tool, "/media/fat/Scripts/.config/disctools/bin/chdman");
-        if (access(tool, X_OK))
+        if (!chdman_path(tool, sizeof tool))
             return ps1_error("CHD import needs chdman for MiSTer (Collection tools or Disc Tools)");
         snprintf(cue, sizeof cue, "%s/ps1-disc/disc.cue", stage);
         snprintf(path, sizeof path, "%s/ps1-disc/disc.bin", stage);

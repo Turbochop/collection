@@ -102,8 +102,9 @@ Pinedra Collection's Install game files takes GOG's setup file as it is: it unpa
 names the tracks `audio/1/0NN.mp3`. `GAME.GOG` with `GAME.DAT`, or the CD's `DATA` and `FMV` folders,
 do as well.
 
-Place a copy of the USA PlayStation disc (SLUS-00152) in Collection's
-install/openlara-ps1/ folder. Use one CHD or one CUE with all of its BIN files.
+Place a copy of the USA PlayStation disc (SLUS-00152) in Collection's install folder, beside
+the GOG setup file. Use one CHD or one CUE with all of its BIN files. Collection checks the
+disc's boot ID before offering the import. The original install/openlara-ps1/ location also works.
 CHD import uses ARM chdman from Collection's config directory or the MiSTer Disc Tools
 installation. Collection installs the movies, loading art and selected audio cues alongside the
 PC levels. After success it removes the staged image and scratch files. Keep your original

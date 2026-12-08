@@ -6153,7 +6153,7 @@ static void action(int a)
         return;
     }
     if (gmode == 1) {
-        /* Launch, an optional port update, and Settings. */
+        /* the game's page: Launch (or an install), Update (gibletto's newer release: main_newer) and Settings */
         int upd = main_newer(g);
         if (gbtn == 2 && !upd)
             gbtn = 0;
@@ -6166,7 +6166,7 @@ static void action(int a)
         else if (gbtn == 1 && (a == A_OK || a == A_RIGHT))
             gmode = 2, row = 0, sm_row = 0, fbtn = 0;
         else if (gbtn == 2 && a == A_OK)
-            eng_start(g, ENG_UPDATE);
+            eng_start(g, ENG_UPDATE);   /* his release and his setup (main_setup), the game not started */
         else if (a == A_OK || a == A_PLAY)
             play(g);                    /* also opens the install dialog of a game without its files */
         else if ((a == A_UP || a == A_DOWN) && desc_most > 0)
@@ -6758,6 +6758,7 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
     int active, kind;
     const char *lab = primary_label(g, &active, &kind);
     float bh = compact ? 44 : 54, gap = compact ? 10 : 14;
+    /* Launch (or an install) and Settings; with gibletto's newer release on GitHub, Update between them */
     int upd = main_newer(g);
     if (gbtn == 2 && !upd)
         gbtn = 0;
@@ -6765,7 +6766,7 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
     float wu = upd ? (w - 2 * gap) * 0.27f : 0, xu = x + w0 + gap;
     float x1 = upd ? xu + wu + gap : x + w0 + gap, w1 = x + w - x1;
     int f = compact ? F_BODY : F_ROW;
-    /* the focus's place: Launch, an optional update, then Settings */
+    /* the focus's place: Launch 0, Update 1 (where it is), Settings the last */
     int pos = gbtn == 0 ? 0 : gbtn == 2 ? 1 : upd ? 2 : 1;
     sm_btn = sm(sm_btn, (float)pos, dt, 20);
     /* the primary: yellow, glowing, an icon before its label */
@@ -6803,6 +6804,7 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
     }
     ui_text(f, gx + 24, y + (bh - ui_line_height(f)) / 2 - 1, "Settings", open ? C(P_BACKGROUND, a) : C(P_TEXT, a), 0);
     if (upd) {
+        /* Update: yellow on near black, the install's arrow into a tray */
         ui_rect(xu, y, wu, bh, C(P_PANEL, 0.9f * a));
         ui_rect_outline(xu, y, wu, bh, 2, C(P_ACCENT, 0.85f * a));
         const char *ul = fit(f, "Update", wu - 34);
@@ -9792,6 +9794,14 @@ static void footer(void)
         } else if (dlg_demo) {
             hint(&x, y, "A", st == 0 ? "Download" : "Try again");
             hint(&x, y, "B", "Cancel");
+        } else if (st == 0 && dlg_ps1_launch) {
+            if (!dlg_wait) {
+                int can_import = ps1_media_in_plan(&plan) && !plan.ps1_multiple;
+                if (can_import)
+                    hint(&x, y, "Left Right", "Choose");
+                hint(&x, y, "A", can_import && dlg_ps1_choice ? "Import PS1" : "Play now");
+            }
+            hint(&x, y, "B", "Back");
         } else if (st == 0 && plan.complete && (plan.nfiles || *plan.ps1_image)) {
             hint(&x, y, "A", "Install");
             hint(&x, y, "B", "Cancel");

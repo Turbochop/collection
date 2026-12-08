@@ -3898,6 +3898,7 @@ static void art_frame(void)
 static int can_inst[NGAMES];        /* rules, the engine there, the full game not (nothing or a demo), or
                                      * the full game without its music, or without its add-ons (0.19.0) */
 static int found_inst[NGAMES];      /* the install folder holds the game's files */
+static int ps1_inst[NGAMES];        /* optional media staged for the installed Tomb Raider */
 static int addon_inst[NGAMES];      /* the full game there, and add-ons for it in the install folder that
                                      * are not in its addons/ yet (Doom's, Doom II's: install_addons) */
 static int dlg_addons;              /* the dialog installs such add-ons */
@@ -4015,6 +4016,22 @@ static int partial(int g)
 /* the full game there, its music not: the install row is the music's */
 static int music_missing(int g) { return GAMES[g].music && gs[g].data == 0 && !gs[g].music; }
 
+static void scan_ps1_offer(int g)
+{
+    ps1_inst[g] = 0;
+    if (!ready(g) || strcmp(GAMES[g].id, "openlara"))
+        return;
+    inst_plan p;
+    install_scan(root, GAMES[g].id, GAMES[g].dir, &p);
+    if (p.complete) {
+        ps1_inst[g] = *p.ps1_image != 0;
+        for (int i = 0; !ps1_inst[g] && i < p.nfiles; i++)
+            if (p.files[i].inst < 0 && strcasestr(p.files[i].src, "/openlara-ps1/"))
+                ps1_inst[g] = 1;
+    }
+    install_free(&p);
+}
+
 static void install_state(void)
 {
     for (int g = 0; g < NGAMES; g++) {
@@ -4024,10 +4041,11 @@ static void install_state(void)
                       (gs[g].data < 0 || partial(g) || music_missing(g) || main_more(g));
         found_inst[g] = 0;
         addon_inst[g] = 0;
+        scan_ps1_offer(g);
         if (can_inst[g] && install_known(GAMES[g].id)) {
             inst_plan p;
             install_scan(root, GAMES[g].id, GAMES[g].dir, &p);
-            found_inst[g] = p.complete && p.nfiles > 0;
+            found_inst[g] = p.complete && (p.nfiles > 0 || *p.ps1_image);
             install_free(&p);
         } else if (gs[g].data == 0 && engine_ok(g) && install_addons(GAMES[g].id)) {
             /* the full game installed before its add-ons were taken (before 0.19.0): GOG's setup file
@@ -4054,7 +4072,7 @@ static void dlg_scan(void)
 {
     install_free(&plan);
     install_scan(root, GAMES[dlg].id, GAMES[dlg].dir, &plan);
-    int whole = plan.complete && plan.nfiles;
+    int whole = plan.complete && (plan.nfiles || *plan.ps1_image);
     for (int h = 0; h < NGAMES; h++)
         if (h != dlg && install_known(GAMES[h].id))
             install_add(root, GAMES[h].id, GAMES[h].dir, GAMES[h].name, &plan, whole && family(h) == family(dlg));
@@ -5989,7 +6007,7 @@ static void action(int a)
             dlg_scroll += (a == A_UP ? -DESC_STEP : DESC_STEP) * ui_line_height(F_BODY);
         else if (dlg_wait)
             ;                               /* still looking */
-        else if ((a == A_OK || a == A_PLAY) && st == 0 && plan.complete && plan.nfiles) {
+        else if ((a == A_OK || a == A_PLAY) && st == 0 && plan.complete && (plan.nfiles || *plan.ps1_image)) {
             install_start(&plan, root, now);
         }
         else if (a == A_OK || a == A_PLAY) {
@@ -6092,6 +6110,7 @@ static void action(int a)
         else if (a == A_DOWN && sel / c < (nshown - 1) / c)
             sel = nshown - 1;           /* the last row, shorter: its last picture */
         else if (a == A_OK) {
+            scan_ps1_offer(g);
             gmode = 1, gbtn = 0, sm_btn = 0, sm_set = 0;
             g_open(1);
             tv_ask();                   /* the TV as it is now, for Frame rate */
@@ -6102,20 +6121,24 @@ static void action(int a)
         return;
     }
     if (gmode == 1) {
-        /* the game's page: Launch (or an install), Update (gibletto's newer release: main_newer) and Settings */
-        int upd = main_newer(g);
-        if (gbtn == 2 && !upd)
+        /* Optional import or update sits between Launch and Settings. */
+        int middle = ps1_inst[g] || main_newer(g);
+        if (gbtn == 2 && !middle)
             gbtn = 0;
         if (a == A_LEFT)
-            gbtn = gbtn == 1 && upd ? 2 : 0;
+            gbtn = gbtn == 1 && middle ? 2 : 0;
         else if (a == A_RIGHT && gbtn == 0)
-            gbtn = upd ? 2 : 1;
+            gbtn = middle ? 2 : 1;
         else if (a == A_RIGHT && gbtn == 2)
             gbtn = 1;
         else if (gbtn == 1 && (a == A_OK || a == A_RIGHT))
             gmode = 2, row = 0, sm_row = 0, fbtn = 0;
-        else if (gbtn == 2 && a == A_OK)
-            eng_start(g, ENG_UPDATE);   /* his release and his setup (main_setup), the game not started */
+        else if (gbtn == 2 && a == A_OK) {
+            if (ps1_inst[g])
+                dlg_open(g);
+            else
+                eng_start(g, ENG_UPDATE);
+        }
         else if (a == A_OK || a == A_PLAY)
             play(g);                    /* also opens the install dialog of a game without its files */
         else if ((a == A_UP || a == A_DOWN) && desc_most > 0)
@@ -6474,8 +6497,9 @@ static const struct { const char *id, *text; } DESCS[] = {
                    "Overload and Harvester, new weapons (chaingun, nailgun, prox launcher) and new power-ups. Needs "
                    "Quake III Arena's full game." },
     { "openlara", "Core Design's 1996 action-adventure: Lara Croft explores tombs in Peru, Greece, Egypt and "
-                  "Atlantis, with climbing, jumping, puzzles and the odd T-Rex. GOG's setup file installs it. Select "
-                  "or Start opens the inventory. On a FreeSync TV, try a frame rate of 100." },
+                  "Atlantis, with climbing, jumping, puzzles and the odd T-Rex. Install the PC game from GOG's setup file. "
+                  "A USA PlayStation disc image adds its movies, music and loading screens. Select or Start opens the "
+                  "inventory. On a FreeSync TV, try a frame rate of 100." },
     { "cavestory", "Daisuke \"Pixel\" Amaya's 2004 freeware action-adventure: a robot wakes in a cave on a floating "
                    "island and sides with its gentle Mimigas. Get the game downloads it, translated into English by "
                    "Aeon Genesis. It runs at 50 frames a second, so set Frame rate to 50 fps for smooth scrolling." },
@@ -6706,16 +6730,15 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
     int active, kind;
     const char *lab = primary_label(g, &active, &kind);
     float bh = compact ? 44 : 54, gap = compact ? 10 : 14;
-    /* Launch (or an install) and Settings; with gibletto's newer release on GitHub, Update between them */
-    int upd = main_newer(g);
-    if (gbtn == 2 && !upd)
+    int ps1 = ps1_inst[g], middle = ps1 || main_newer(g);
+    if (gbtn == 2 && !middle)
         gbtn = 0;
-    float w0 = upd ? (w - 2 * gap) * 0.40f : (w - gap) * 0.6f;
-    float wu = upd ? (w - 2 * gap) * 0.27f : 0, xu = x + w0 + gap;
-    float x1 = upd ? xu + wu + gap : x + w0 + gap, w1 = x + w - x1;
+    float w0 = middle ? (w - 2 * gap) * (ps1 ? 0.35f : 0.40f) : (w - gap) * 0.6f;
+    float wu = middle ? (w - 2 * gap) * (ps1 ? 0.35f : 0.27f) : 0, xu = x + w0 + gap;
+    float x1 = middle ? xu + wu + gap : x + w0 + gap, w1 = x + w - x1;
     int f = compact ? F_BODY : F_ROW;
-    /* the focus's place: Launch 0, Update 1 (where it is), Settings the last */
-    int pos = gbtn == 0 ? 0 : gbtn == 2 ? 1 : upd ? 2 : 1;
+    /* the focus's place: Launch, the optional middle button, then Settings */
+    int pos = gbtn == 0 ? 0 : gbtn == 2 ? 1 : middle ? 2 : 1;
     sm_btn = sm(sm_btn, (float)pos, dt, 20);
     /* the primary: yellow, glowing, an icon before its label */
     if (active) {
@@ -6751,21 +6774,24 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
         ui_rect(gx + (i == 0 ? 9 : i < 0 ? 3 : 6) - 1.5f, gy + i * 6 - 3, 3, 6, ic);
     }
     ui_text(f, gx + 24, y + (bh - ui_line_height(f)) / 2 - 1, "Settings", open ? C(P_BACKGROUND, a) : C(P_TEXT, a), 0);
-    if (upd) {
-        /* Update: yellow on near black, the install's arrow into a tray */
+    if (middle) {
+        /* Optional import or update: yellow on near black, with an arrow into a tray. */
         ui_rect(xu, y, wu, bh, C(P_PANEL, 0.9f * a));
         ui_rect_outline(xu, y, wu, bh, 2, C(P_ACCENT, 0.85f * a));
-        const char *ul = fit(f, "Update", wu - 34);
-        float tw = ui_text_width(f, ul), ix = xu + wu / 2 - (tw + 24) / 2, my = y + bh / 2, ax = ix + 8;
+        float icon = ps1 ? 0 : 24;
+        const char *ul = fit(f, ps1 ? "Import PS1" : "Update", wu - icon - 10);
+        float tw = ui_text_width(f, ul), ix = xu + wu / 2 - (tw + icon) / 2, my = y + bh / 2, ax = ix + 8;
         col uc = C(P_ACCENT, a);
-        ui_rect(ax - 2, my - 11, 4, 11, uc);
-        ui_tri(ax - 7, my - 2, ax + 7, my - 2, ax, my + 6, uc);
-        ui_rect(ax - 9, my + 8, 18, 3, uc);
-        ui_text(f, ix + 24, y + (bh - ui_line_height(f)) / 2 - 1, ul, uc, 0);
+        if (!ps1) {
+            ui_rect(ax - 2, my - 11, 4, 11, uc);
+            ui_tri(ax - 7, my - 2, ax + 7, my - 2, ax, my + 6, uc);
+            ui_rect(ax - 9, my + 8, 18, 3, uc);
+        }
+        ui_text(f, ix + icon, y + (bh - ui_line_height(f)) / 2 - 1, ul, uc, 0);
     }
     if (gmode == 1) {
         /* between the buttons' places as sm_btn moves */
-        float bx[3] = { x, upd ? xu : x1, x1 }, bw[3] = { w0, upd ? wu : w1, w1 };
+        float bx[3] = { x, middle ? xu : x1, x1 }, bw[3] = { w0, middle ? wu : w1, w1 };
         int k = sm_btn < 1 ? 0 : 1;
         float t = fminf(1, fmaxf(0, sm_btn - k));
         float fx = bx[k] + (bx[k + 1] - bx[k]) * t, fw = bw[k] + (bw[k + 1] - bw[k]) * t;
@@ -6776,6 +6802,8 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
         char help[200], sz[32];
         if (gbtn == 1)
             snprintf(help, sizeof help, "Resolution, vsync, FPS counter and frame rate for this game.");
+        else if (gbtn == 2 && ps1)
+            snprintf(help, sizeof help, "Adds the staged PlayStation movies, music and loading screens to this PC install.");
         else if (gbtn == 2)
             snprintf(help, sizeof help, "Downloads %s %s from GitHub and updates %s with it (saves and settings "
                      "stay).", GAMES[g].port, gl_of(g) ? gl_of(g)->a.tag : "?", gs[g].hver);
@@ -6805,7 +6833,10 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
             bytes_text(s2, sizeof s2, peak);
             snprintf(help, sizeof help, "Downloads the %s: %s on the card, %s during install.", dl_full(g) ? "game" : "demo",
                      s1, s2);
-        } else if (kind == 1 && size_about(sz, sizeof sz, GAMES[g].id))
+        } else if (kind == 1 && !strcmp(GAMES[g].id, "openlara"))
+            snprintf(help, sizeof help, "Install from GOG (about %d MB), or add optional USA PlayStation movies, music and loading screens (about %d MB total).",
+                     INST_OPENLARA_PC_MB, INST_OPENLARA_HYBRID_MB);
+        else if (kind == 1 && size_about(sz, sizeof sz, GAMES[g].id))
             snprintf(help, sizeof help, "Installs its files (about %s) from the install folder, or shows how to get "
                 "them.", sz);
         else if (kind == 1)
@@ -7339,7 +7370,11 @@ static void error_screen(void)
 
 static void install_dialog(float dt)
 {
+    static const char ps1_option[] = "Optional: put a USA PlayStation CHD or CUE/BIN in install/openlara-ps1 for its movies, music and loading screens.";
     int g = dlg, st = atomic_load(&iprog.state);
+    int openlara = !strcmp(GAMES[g].id, "openlara");
+    const char *ps1_name = strrchr(plan.ps1_image, '/');
+    ps1_name = ps1_name ? ps1_name + 1 : plan.ps1_image;
     float a = fminf(1, (now - t_dlg) / 0.2f);
     float x = M, w = ui_w - 2 * M, y = TOP, h = BOTTOM - TOP;
     panel(x, y, w, h, a);
@@ -7401,12 +7436,14 @@ static void install_dialog(float dt)
         ui_text(F_BODY, px, cy0, "Checking the install folder ...", C(P_TEXT, a), 0);
         return;
     }
-    if (st == 0 && !(plan.complete && plan.nfiles)) {
+    if (st == 0 && !(plan.complete && (plan.nfiles || *plan.ps1_image))) {
         /* nothing (or not enough) there: how to get the files */
         float yy = cy0;
         if (plan.complete) {
             const char *mw = music_missing(g) ? install_music_way(GAMES[g].id) : NULL;
-            ui_text_wrap(F_BODY, px, yy, mw ? mw : "All files are already in place.", C(P_TEXT, a), iw);
+            yy += ui_text_wrap(F_BODY, px, yy, mw ? mw : "All files are already in place.", C(P_TEXT, a), iw);
+            if (openlara)
+                ui_text_wrap(F_SMALL, px, yy + 6, ps1_option, C(P_TEXT, 0.8f * a), iw);
             return;
         }
         /* where it is sold, then the ways, numbered: GOG's setup file first (install.c); in a window above
@@ -7434,6 +7471,13 @@ static void install_dialog(float dt)
             yy += ui_text_wrap(F_BODY, px + (nw > 1 ? ind : 0), yy, w[i], C(P_TEXT, 0.9f * a),
                                iw - (nw > 1 ? ind : 0)) + 8;
         }
+        if (openlara) {
+            if (*ps1_name) {
+                snprintf(t, sizeof t, "Found PlayStation disc: %s. Add the PC game to continue.", ps1_name);
+                yy += ui_text_wrap(F_BODY, px, yy, t, C(P_ACCENT, a), iw) + 8;
+            } else
+                yy += ui_text_wrap(F_BODY, px, yy, ps1_option, C(P_TEXT, 0.9f * a), iw) + 8;
+        }
         yy += 4;
         {
             /* the room the game takes and the card's, on the install folder's line (at 640 x 480 the
@@ -7442,7 +7486,11 @@ static void install_dialog(float dt)
             long long fr = room_at(gdata[g]);
             int mb = size_about(sz, sizeof sz, GAMES[g].id), low = mb > 0 && fr >= 0 && fr < mb * 1000000LL;
             bytes_text(s1, sizeof s1, fr);
-            if (mb > 0 && fr >= 0)
+            if (openlara && fr >= 0)
+                snprintf(t, sizeof t, "The install folder (the card has %s free):", s1);
+            else if (openlara)
+                snprintf(t, sizeof t, "The install folder:");
+            else if (mb > 0 && fr >= 0)
                 snprintf(t, sizeof t, "The install folder (about %s needed, the card has %s%s free):", sz,
                          low ? "only " : "", s1);
             else if (fr >= 0)
@@ -7485,8 +7533,13 @@ static void install_dialog(float dt)
         /* found: what is going to happen */
         float yy = cy0;
         bytes_text(s1, sizeof s1, plan.total - plan.rip);    /* rip: the gauge's weight, no file */
-        snprintf(t, sizeof t, "Found: %d file%s, %s", plan.nfiles, plan.nfiles == 1 ? "" : "s", s1);
-        ui_text(F_ROW, px, yy, t, C(P_ACCENT, a), 0);
+        if (plan.ps1_multiple)
+            snprintf(t, sizeof t, "Found multiple PlayStation disc images");
+        else if (*ps1_name)
+            snprintf(t, sizeof t, "Found PlayStation disc: %s", ps1_name);
+        else
+            snprintf(t, sizeof t, "Found: %d file%s, %s", plan.nfiles, plan.nfiles == 1 ? "" : "s", s1);
+        ui_text(F_ROW, px, yy, fit(F_ROW, t, iw), C(P_ACCENT, a), 0);
         yy += lh * 1.15f;
         if (plan.ninst) {
             const char *b = strrchr(plan.inst[0], '/');
@@ -7497,7 +7550,15 @@ static void install_dialog(float dt)
         yy += ui_text_wrap(F_BODY, px, yy, t, C(P_TEXT, 0.9f * a), iw);
         snprintf(t, sizeof t, "To %s", gdata[g]);
         yy += ui_text_wrap(F_BODY, px, yy, t, C(P_TEXT, 0.9f * a), iw);
-        if (plan.ncd)
+        if (openlara) {
+            if (plan.ps1_multiple)
+                yy += ui_text_wrap(F_SMALL, px, yy, "Leave one CHD or CUE/BIN set in install/openlara-ps1.", C(P_ACCENT, a), iw);
+            else if (*ps1_name) {
+                snprintf(t, sizeof t, "About %d MB installed with PlayStation media.", INST_OPENLARA_HYBRID_MB);
+                yy += ui_text_wrap(F_SMALL, px, yy, t, C(P_TEXT, 0.8f * a), iw);
+            } else
+                yy += ui_text_wrap(F_SMALL, px, yy, ps1_option, C(P_TEXT, 0.8f * a), iw);
+        } else if (plan.ncd)
             yy += ui_text_wrap(F_BODY, px, yy, plan.ncd > 1 ? "Music: ripped from the games' CD images to Ogg, a few "
                                "minutes after the files." : "Music: ripped from the game's CD image to "
                                "Ogg, a few minutes after the files.", C(P_TEXT, 0.8f * a), iw);
@@ -7512,7 +7573,7 @@ static void install_dialog(float dt)
             yy += ui_text_wrap(F_BODY, px, yy, t, C(P_TEXT, 0.8f * a), iw);
         }
         yy += 8;
-        int show = compact ? 3 : 5;
+        int show = openlara ? (compact ? 1 : 3) : (compact ? 3 : 5);
         for (int i = 0; i < plan.nfiles && i < show; i++) {
             const char *b = strrchr(plan.files[i].dst, '/');
             bytes_text(s2, sizeof s2, plan.files[i].size);
@@ -7527,9 +7588,14 @@ static void install_dialog(float dt)
         }
         char ft[64];
         long long fr = card_free();      /* the setup files unpack beside themselves, in the install folder */
-        int low = plan.ninst && fr >= 0 && fr < plan.unpack;
+        long long space = plan.unpack ? plan.unpack + (32ll << 20) : 0;
+        int low = space && fr >= 0 && fr < space;
         free_text(ft, sizeof ft, fr);
-        if (plan.ninst) {
+        if (*plan.ps1_image) {
+            bytes_text(s2, sizeof s2, space);
+            snprintf(t, sizeof t, "Allow %s of temporary space%s. The staged PlayStation image%s will be removed after installation succeeds.",
+                     s2, ft, plan.ninst ? " and setup file" : "");
+        } else if (plan.ninst) {
             bytes_text(s2, sizeof s2, plan.unpack);
             snprintf(t, sizeof t, "The %s gets unpacked next to itself (%s for a moment), then deleted%s%s",
                      plan_7z() ? "archive" : "setup file", s2, ft, low ? ": not enough." : ".");
@@ -7546,15 +7612,25 @@ static void install_dialog(float dt)
     float R = compact ? 72 : 104, th = compact ? 13 : 18;
     float gx = px + R + 18, gy = cy0 + R + (compact ? 14 : 26);
     long long done = atomic_load(&iprog.done);
-    float target = st == 2 ? 1 : plan.total > 0 ? (float)done / (float)plan.total : 0;
-    if (target > 1)
-        target = 1;
+    int ph = atomic_load(&iprog.phase);
+    int ps1_staging = st == 1 && ph == 5;
+    long long total = plan.total > 0 ? plan.total : 0;
+    if (done < 0)
+        done = 0;
+    if (done > total)
+        done = total;
+    long long remaining = total - done;
+    int activity = st == 1 && (ps1_staging || remaining == 0);
+    float target = st == 2 ? 1 : total > 0 ? (float)done / (float)total : 0;
     gauge = sm(gauge, target, dt, 5);
     float fin = t_done >= 0 ? now - t_done : 0;
     vb_texture(0);
     blend_alpha();
     arc(gx, gy, R - th, R, 0, 6.2832f, C(P_TEXT, 0.12f * a), C(P_TEXT, 0.12f * a), 1);
-    if (st != 3) {
+    if (activity) {
+        float start = fmodf(now * 3.5f, 6.2832f);
+        arc(gx, gy, R - th, R, start, start + 1.4f, C(P_ACCENT, 0.25f * a), C(P_ACCENT, a), 1);
+    } else if (st != 3) {
         float end = 6.2832f * gauge;
         arc(gx, gy, R - th, R, 0, end, C(P_ACCENT, 0.55f * a), C(P_ACCENT, a), 1);
         blend_add();
@@ -7601,9 +7677,8 @@ static void install_dialog(float dt)
     if (st == 1) {
         snprintf(t, sizeof t, "%d%%", (int)(gauge * 100 + 0.5f));
         int pf = compact ? F_HEAD : F_TITLE;
-        ui_text(pf, gx, gy - ui_line_height(pf) * 0.62f, t, C(P_TEXT, a), 1);
-        int ph = atomic_load(&iprog.phase);
-        ui_text(F_SMALL, gx, gy + ui_line_height(pf) * 0.42f, ph == 4 ? "CD image" : ph == 3 ? "music" : ph == 2 ? "downloading" : ph ? "installing" : "unpacking",
+        ui_text(pf, gx, gy - ui_line_height(pf) * 0.62f, ps1_staging ? "PS1" : activity ? "..." : t, C(P_TEXT, a), 1);
+        ui_text(F_SMALL, gx, gy + ui_line_height(pf) * 0.42f, ps1_staging ? "preparing" : activity ? "finishing" : ph == 4 ? "CD image" : ph == 3 ? "music" : ph == 2 ? "downloading" : ph ? "installing" : "unpacking",
                 C(P_TEXT, 0.62f * a), 1);
     } else if (st == 3) {
         ui_text(compact ? F_HEAD : F_TITLE, gx, gy - ui_line_height(compact ? F_HEAD : F_TITLE) * 0.62f, "!",
@@ -7613,8 +7688,8 @@ static void install_dialog(float dt)
     /* the information beside it */
     float ix = gx + R + (compact ? 26 : 44), iw2 = x + w - ix - (compact ? 20 : 32), yy = gy - R + 6;
     if (st == 1) {
-        int ph = atomic_load(&iprog.phase);
-        ui_text(F_ROW, ix, yy, ph == 4 ? "Extracting the files from the CD image"
+        ui_text(F_ROW, ix, yy, ps1_staging ? "Preparing PlayStation media"
+                                : ph == 4 ? "Extracting the files from the CD image"
                                 : ph == 3 ? "Ripping the CD's music" : ph == 2 ? dl_full(g) ? "Downloading the game" : "Downloading the demo"
                                 : ph ? "Moving the files into place"
                                 : dlg_demo ? dl_full(g) ? "Unpacking the game" : "Unpacking the demo"
@@ -7623,24 +7698,26 @@ static void install_dialog(float dt)
         /* the file innoextract writes, or the one being moved */
         yy += lh * 1.15f;
         ui_text(F_BODY, ix, yy, fit(F_BODY, iprog.current, iw2), C(P_TEXT, 0.62f * a), 0);
-        yy += lh * 1.3f;
-        bytes_text(s1, sizeof s1, done);
-        bytes_text(s2, sizeof s2, plan.total);
-        snprintf(t, sizeof t, "%s of %s", s1, s2);
-        ui_text(F_BODY, ix, yy, t, C(P_TEXT, a), 0);
-        yy += lh;
-        /* the rate since the start: innoextract's progress goes evenly with time, but pauses now and
-         * then inside a large file, which a rate over the last seconds would take for a stop */
-        float el = now - iprog.t0;
-        if (el > 3 && done > 0) {
-            double bps = done / el, left = (plan.total - done) / bps;
-            if (left < 90)
-                snprintf(t, sizeof t, "%.1f MB/s, about %.0f s left", bps / 1e6, left + 1);
-            else
-                snprintf(t, sizeof t, "%.1f MB/s, about %.0f min left", bps / 1e6, left / 60 + 1);
-            ui_text(F_BODY, ix, yy, t, C(P_TEXT, 0.85f * a), 0);
+        if (!ps1_staging && total > 0) {
+            yy += lh * 1.3f;
+            bytes_text(s1, sizeof s1, done);
+            bytes_text(s2, sizeof s2, total);
+            snprintf(t, sizeof t, "%s of %s", s1, s2);
+            ui_text(F_BODY, ix, yy, t, C(P_TEXT, a), 0);
+            yy += lh;
+            /* the rate since the start: innoextract's progress goes evenly with time, but pauses now and
+             * then inside a large file, which a rate over the last seconds would take for a stop */
+            float el = now - iprog.t0 - atomic_load(&iprog.ps1_ms) / 1000.0f;
+            if (el > 3 && done > 0 && remaining > 0) {
+                double bps = done / el, left = remaining / bps;
+                if (left < 90)
+                    snprintf(t, sizeof t, "%.1f MB/s, about %.0f s left", bps / 1e6, left + 1);
+                else
+                    snprintf(t, sizeof t, "%.1f MB/s, about %.0f min left", bps / 1e6, left / 60 + 1);
+                ui_text(F_BODY, ix, yy, t, C(P_TEXT, 0.85f * a), 0);
+            }
+            yy += lh;
         }
-        yy += lh;
         if (ph == 1 || (ph == 0 && !dlg_demo)) {   /* tar names no files as innoextract does */
             snprintf(t, sizeof t, ph ? "%d of %d files in place" : "%d of %d files unpacked", atomic_load(&iprog.file),
                      plan.nfiles);
@@ -7650,8 +7727,15 @@ static void install_dialog(float dt)
         long long arch = 0;
         if (dlg_demo)
             install_demo(GAMES[g].id, &arch);   /* the files alone, not the download before them */
-        bytes_text(s1, sizeof s1, plan.total - arch - plan.rip);
-        snprintf(t, sizeof t, "%d file%s, %s, in %.1f s", plan.nfiles, plan.nfiles == 1 ? "" : "s", s1, iprog.t1 - iprog.t0);
+        if (iprog.installed_files >= 0) {
+            bytes_text(s1, sizeof s1, iprog.installed_bytes);
+            snprintf(t, sizeof t, "On disk: %s, %d file%s", s1, iprog.installed_files, iprog.installed_files == 1 ? "" : "s");
+        } else if (*plan.openlara_dest)
+            snprintf(t, sizeof t, "Tomb Raider is ready to play");
+        else {
+            bytes_text(s1, sizeof s1, plan.total - arch - plan.rip);
+            snprintf(t, sizeof t, "%d file%s, %s, in %.1f s", plan.nfiles, plan.nfiles == 1 ? "" : "s", s1, iprog.t1 - iprog.t0);
+        }
         ui_text(F_ROW, ix, yy, t, C(P_ACCENT, a), 0);
         yy += lh * 1.3f;
         if (*plan.also) {
@@ -9673,7 +9757,7 @@ static void footer(void)
         } else if (dlg_demo) {
             hint(&x, y, "A", st == 0 ? "Download" : "Try again");
             hint(&x, y, "B", "Cancel");
-        } else if (st == 0 && plan.complete && plan.nfiles) {
+        } else if (st == 0 && plan.complete && (plan.nfiles || *plan.ps1_image)) {
             hint(&x, y, "A", "Install");
             hint(&x, y, "B", "Cancel");
         } else {

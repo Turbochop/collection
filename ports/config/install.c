@@ -48,6 +48,7 @@
 #include <unistd.h>
 
 #include "install.h"
+#include "tr1psx.h"
 
 #define PATHLEN INST_PATH
 /* the paths are joined into buffers of PATHLEN; a card's paths stay far below it */
@@ -144,6 +145,12 @@ static const rule TR[] = {
     R("data", "*.phd", "DATA", 0, 2, PAK_ANY, "level1.phd", NULL),
     R("data", "*.pcx", "DATA", 0, 2, PAK_ANY, "level1.phd", NULL),
     R("fmv", "*.rpl", "FMV", 0, 2, PAK_ANY, "../data/level1.phd", NULL),
+    /* Optional PlayStation presentation assets extracted from the player-owned disc. */
+    R("openlara-ps1/fmv", "*.fmv", "FMV", 0, 2, PAK_ANY, NULL, NULL),
+    R("openlara-ps1/deldata", "*.raw", "DELDATA", 0, 2, PAK_ANY, NULL, NULL),
+    /* The PC ambience stays in place; the USA disc's last audio track is silence. */
+    R("openlara-ps1/audio/1", "track_[0-4][0-9].wav", "audio/1", 0, 1, PAK_ANY, NULL, NULL),
+    R("openlara-ps1/audio/1", "track_5[0-6].wav", "audio/1", 0, 1, PAK_ANY, NULL, NULL),
     R("audio/1", "track_[0-9][0-9]*.ogg", "audio/1", 0, 1, PAK_ANY, NULL, NULL),
     R("audio/1", "track_[0-9][0-9]*.mp3", "audio/1", 0, 1, PAK_ANY, NULL, NULL),
     R("audio/1", "[0-9][0-9][0-9].ogg", "audio/1", 0, 1, PAK_ANY, NULL, NULL),
@@ -948,6 +955,34 @@ static void collect_all(const char *root)
     collect_setups();
 }
 
+/* An image under this title-specific staging folder is an explicit request to import it. */
+static void scan_tr1psx(const char *root, inst_plan *p)
+{
+    char folder[PATHLEN], path[PATHLEN];
+    snprintf(folder, sizeof folder, "%s/install/openlara-ps1", root);
+    DIR *d = opendir(folder);
+    if (!d)
+        return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const char *ext = strrchr(e->d_name, '.');
+        if (!ext || (strcasecmp(ext, ".cue") && strcasecmp(ext, ".chd")))
+            continue;
+        struct stat st;
+        int n = snprintf(path, sizeof path, "%s/%s", folder, e->d_name);
+        if (n < 0 || (size_t)n >= sizeof path || lstat(path, &st) || !S_ISREG(st.st_mode))
+            continue;
+        if (*p->ps1_image) {
+            p->ps1_multiple = 1;
+            break;
+        }
+        snprintf(p->ps1_image, sizeof p->ps1_image, "%s", path);
+        /* The USA disc's WAVs and raw videos, plus the temporary BIN for CHD. */
+        p->unpack += (strcasecmp(ext, ".chd") ? 700ll : 1450ll) << 20;
+    }
+    closedir(d);
+}
+
 void install_scan(const char *root, const char *game_id, const char *dir, inst_plan *p)
 {
     memset(p, 0, sizeof *p);
@@ -959,6 +994,10 @@ void install_scan(const char *root, const char *game_id, const char *dir, inst_p
     if (g) {
         scan_game(root, g, dir, p, NULL, 0);
         scan_cd(root, g, dir, p);
+        if (!strcmp(game_id, "openlara")) {
+            game_path(p->openlara_dest, sizeof p->openlara_dest, root, dir);
+            scan_tr1psx(root, p);
+        }
     }
     collect_free();
 }
@@ -1250,7 +1289,7 @@ int install_size_mb(const char *game_id)
 {
     static const struct { const char *id; int mb; } S[] = {
         { "quake", 100 }, { "armagon", 60 }, { "dissolution", 60 }, { "q2", 520 }, { "reckoning", 180 },
-        { "groundzero", 220 }, { "q3", 480 }, { "teamarena", 340 }, { "openlara", 190 },
+        { "groundzero", 220 }, { "q3", 480 }, { "teamarena", 340 }, { "openlara", INST_OPENLARA_PC_MB },
         { "duke3d", 50 }, { "doom", 20 }, { "doom2", 20 }, { "plutonia", 25 },
         { "tnt", 25 }, { "hexen", 25 }, { "deathkings", 10 }, { "heretic", 20 }, { "cavestory", 6 },
 #ifdef PND_OVERLAY
@@ -1332,6 +1371,22 @@ static void progress_7z(char *l, long long base, long long bytes, int *files)
 }
 
 /* the plan's files from one setup file (or 7-Zip archive) into the staging directory */
+/* innoextract can leave its progress line unchanged while writing a large selected file. */
+static long long observed_unpack(int setup, const char *stage)
+{
+    long long done = 0;
+    for (int i = 0; i < job->nfiles; i++) {
+        const inst_file *f = &job->files[i];
+        if (f->inst != setup)
+            continue;
+        char path[PATHLEN];
+        struct stat st;
+        if (resolve_ci(stage, f->src, path, sizeof path) && !stat(path, &st))
+            done += st.st_size < f->size ? st.st_size : f->size;
+    }
+    return done;
+}
+
 static int unpack(int k, const char *stage)
 {
     int n = 0;
@@ -1401,6 +1456,8 @@ static int unpack(int k, const char *stage)
     atomic_store(&child, pid);
     atomic_store(&iprog.file, 0);
     int status = 0, files = 0;
+    long long high = base;
+    double checked = -1;
     char buf[4096], line[1024];
     size_t ll = 0;
     for (;;) {
@@ -1421,6 +1478,20 @@ static int unpack(int k, const char *stage)
             }
         if (w < 0 || w == pid)
             break;                      /* done, or install_abort took it */
+        if (*job->ps1_image) {
+            double now = mono();
+            if (now - checked >= 0.5) {
+                long long observed = base + observed_unpack(k, stage);
+                if (observed > high)
+                    high = observed;
+                checked = now;
+            }
+            long long reported = atomic_load(&iprog.done);
+            if (reported > high)
+                high = reported;
+            else
+                atomic_store(&iprog.done, high);
+        }
         usleep(100 * 1000);
     }
     close(pfd[0]);
@@ -1894,6 +1965,7 @@ static int cd_files(int k)
 /* a whole folder's download (demo_src.tree), unpacked: its files into the job's plan, each to its
  * place below the game's folder, none over one that is there */
 static size_t tree_root;
+static int tree_source = -1;
 static int tree_file(const char *path, const struct stat *sb, int type, struct FTW *ftw)
 {
     (void)ftw;
@@ -1903,12 +1975,15 @@ static int tree_file(const char *path, const struct stat *sb, int type, struct F
     snprintf(dst, sizeof dst, "%s/%s", job_gdir, path + tree_root + 1);
     if (access(dst, F_OK) == 0)
         return 0;
+    for (int i = 0; i < job->nfiles; i++)
+        if (!strcmp(job->files[i].dst, dst))
+            return 0;
     job->files = realloc(job->files, (size_t)(job->nfiles + 1) * sizeof *job->files);
     inst_file *o = &job->files[job->nfiles++];
     snprintf(o->src, sizeof o->src, "%s", path);
     snprintf(o->dst, sizeof o->dst, "%s", dst);
     o->size = sb->st_size;
-    o->inst = -1;
+    o->inst = tree_source;
     return 0;
 }
 
@@ -1920,6 +1995,88 @@ static void tree_list(const char *stage)
     nftw(top, tree_file, 16, FTW_PHYS);
 }
 
+static int ps1_error(const char *message)
+{
+    snprintf(iprog.error, sizeof iprog.error, "%s", message);
+    atomic_store(&iprog.state, 3);
+    return 0;
+}
+
+static void report_tr1psx(const char *name)
+{
+    snprintf(iprog.current, sizeof iprog.current, "%s", name);
+}
+
+static int stage_tr1psx(const char *stage, tr1psx_files *files)
+{
+    if (job->ps1_multiple)
+        return ps1_error("Leave one Tomb Raider CHD or CUE/BIN set in install/openlara-ps1");
+    char path[PATHLEN], cue[PATHLEN], out[PATHLEN], tool[PATHLEN];
+    int chd = !strcasecmp(strrchr(job->ps1_image, '.'), ".chd");
+    atomic_store(&iprog.phase, 5);
+    report_tr1psx(chd ? "Decompressing the CHD" : "Reading the CUE/BIN image");
+    if (chd) {
+        snprintf(tool, sizeof tool, "%s/chdman", tools);
+        if (access(tool, X_OK))
+            snprintf(tool, sizeof tool, "/media/fat/Scripts/.config/disctools/bin/chdman");
+        if (access(tool, X_OK))
+            return ps1_error("CHD import needs chdman for MiSTer (Collection tools or Disc Tools)");
+        snprintf(cue, sizeof cue, "%s/ps1-disc/disc.cue", stage);
+        snprintf(path, sizeof path, "%s/ps1-disc/disc.bin", stage);
+        mkdirs(cue);
+        char *argv[] = { tool, "extractcd", "-i", job->ps1_image, "-o", cue, "-ob", path, NULL };
+        if (!run(argv, NULL, 0))
+            return ps1_error("Couldn't unpack the Tomb Raider CHD");
+    } else
+        snprintf(cue, sizeof cue, "%s", job->ps1_image);
+    snprintf(out, sizeof out, "%s/ps1-media", stage);
+    static const char *dirs[] = { "FMV", "DELDATA", "audio/1" };
+    for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
+        snprintf(path, sizeof path, "%s/%s/file", out, dirs[i]);
+        mkdirs(path);
+    }
+    const char *error = tr1psx_extract(cue, out, files, report_tr1psx);
+    if (error)
+        return ps1_error(error);
+    snprintf(job_gdir, sizeof job_gdir, "%s", job->openlara_dest);
+    tree_root = strlen(out);
+    tree_source = -2; /* PlayStation preparation has its own indicator. */
+    int result = nftw(out, tree_file, 16, FTW_PHYS);
+    tree_source = -1;
+    if (result)
+        return ps1_error("Couldn't stage the extracted Tomb Raider media");
+    if (chd)
+        files->count = 0; /* the generated CUE and BIN go with the scratch directory */
+    return 1;
+}
+
+static void spent_tr1psx(const tr1psx_files *files)
+{
+    const char *slash = strrchr(job->ps1_image, '/');
+    for (int i = 0; slash && i < files->count; i++) {
+        char path[PATHLEN];
+        int n = snprintf(path, sizeof path, "%.*s/%s", (int)(slash - job->ps1_image),
+                         job->ps1_image, files->name[i]);
+        if (n > 0 && (size_t)n < sizeof path)
+            unlink(path);
+    }
+    unlink(job->ps1_image);
+}
+
+/* Match the delete dialog: count regular game files, including any saves already present. */
+static int installed_count(const char *path, const struct stat *st, int type, struct FTW *walk)
+{
+    (void)path;
+    (void)walk;
+    if (type == FTW_DNR || type == FTW_NS)
+        return 1;
+    if (type == FTW_F) {
+        iprog.installed_files++;
+        iprog.installed_bytes += st->st_size;
+    }
+    return 0;
+}
+
 static void *worker(void *arg)
 {
     (void)arg;
@@ -1928,6 +2085,12 @@ static void *worker(void *arg)
     snprintf(inst, sizeof inst, "%s/install", job_root);
     snprintf(stage, sizeof stage, "%s/.unpack", inst);
     nftw(stage, rm_tree, 16, FTW_DEPTH | FTW_PHYS);
+    tr1psx_files ps1_files;
+    if (*job->ps1_image) {
+        if (!stage_tr1psx(stage, &ps1_files))
+            goto out;
+        atomic_store(&iprog.ps1_ms, (int)((mono() - m0) * 1000));
+    }
     if (job_demo && !fetch(stage))
         goto out;
     if (job_demo && job_demo->tree)
@@ -1962,12 +2125,12 @@ static void *worker(void *arg)
         }
         mkdirs(f->dst);
         if (rename(src, f->dst) == 0) {
-            if (f->inst < 0)
+            if (f->inst == -1)
                 atomic_fetch_add(&iprog.done, f->size);
         } else if (errno == EXDEV) {
             /* another file system (the game's data folder on a USB drive): copied, a file of the
              * install folder left where it is, one unpacked from a setup file removed */
-            if (!copy(src, f->dst, f->inst < 0)) {
+            if (!copy(src, f->dst, f->inst == -1)) {
                 fail("Couldn't copy %s: %s", iprog.current);
                 goto out;
             }
@@ -1982,6 +2145,13 @@ static void *worker(void *arg)
     for (int k = 0; k < job->ncd; k++)
         if (!(job->cdfolders[k] ? cd_files(k) : cut(k)))
             goto out;
+    if (*job->openlara_dest) {
+        iprog.installed_files = 0;
+        if (nftw(job->openlara_dest, installed_count, 16, FTW_PHYS | FTW_MOUNT))
+            iprog.installed_files = -1;
+    }
+    if (*job->ps1_image)
+        spent_tr1psx(&ps1_files);
     /* the setup files and their parts are spent */
     for (int k = 0; k < job->ninst; k++) {
         unlink(job->inst[k]);
@@ -2022,6 +2192,9 @@ static void start(inst_plan *p, const char *root, double now, const demo_src *de
     snprintf(job_root, sizeof job_root, "%s", root);
     atomic_store(&iprog.done, 0);
     atomic_store(&iprog.file, 0);
+    atomic_store(&iprog.ps1_ms, 0);
+    iprog.installed_bytes = 0;
+    iprog.installed_files = -1;
     atomic_store(&iprog.phase, demo ? 2 : p->ninst ? 0 : 1);
     iprog.error[0] = iprog.current[0] = 0;
     iprog.t0 = now, iprog.t1 = now;

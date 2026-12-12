@@ -16,7 +16,7 @@ for patch in "$HERE"/*.patch; do
     git apply "$patch"
 done
 curl -fsSL --retry 3 "https://raw.githubusercontent.com/ToruNiina/toml11/$TOML/single_include/toml.hpp" -o port/toml.hpp
-echo '280919d8d9769ffa20515c6d4414f280c469e9b19df460dca120c118de407609  port/toml.hpp' | sha256sum -c -
+echo '71a65e312d8375f4fdbca3b921c6e3d9255058ea964071dd36f674183047d260  port/toml.hpp' | sha256sum -c -
 cp "$HERE"/{build-engine.py,music-cache.cpp,mix.h} .
 docker run --rm -u "$(id -u):$(id -g)" -v "$W:/w" -w "/w/$(basename "$SRC")" pinedra-arm bash -ec '
     python3 build-engine.py /w/runtime package

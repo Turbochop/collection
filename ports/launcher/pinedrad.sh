@@ -200,7 +200,8 @@ hold_list() {
         if [ "$f" = - ]; then
             p=$(script_pid "$n") || continue
         else
-            read -r p 2> /dev/null < "$f" || continue
+            # a pid file without a line end (Zaparoo's) is read too: read fails at its end, p holds the number
+            { read -r p || [ -n "$p" ]; } 2> /dev/null < "$f" || continue
             [[ $p =~ ^[0-9]+$ ]] && grep -qsF -e "$n" "/proc/$p/cmdline" || continue
         fi
         read -r s 2> /dev/null < "/proc/$p/stat" || continue

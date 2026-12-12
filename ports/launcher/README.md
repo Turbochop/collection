@@ -57,15 +57,20 @@ polling); at every core load it looks the core's name up in `cores.txt` and star
   MisterZine's exit chord do nothing, and the OSD leaves the game. Pinedra Collection's Settings,
   CPU Activity has a switch for each (`all.cfg`'s `hold_hybrid=`, `hold_zaparoo=`, `hold_misterzine=`,
   `hold_frontier=`: 0 keeps it running).
+  To keep Zaparoo checking for cards while giving games priority, set **Zaparoo** to **Keeps running**
+  and **Other programs** to **Lowest priority in games**. A pid file is read with or without a line end
+  (Zaparoo's has none).
 - **Every other program at the lowest priority during a game.** At a game's load the daemon starts
   `pinedra_idle.py hold` in the background, which puts the threads of every other program into Linux's
-  `SCHED_IDLE` class: they get a processor core only when the game leaves one, and keep working. Left
+  `SCHED_IDLE` class: they get a processor core only when the game leaves one, and keep working. Each
+  thread is looked at on its own: one in a normal class goes to `SCHED_IDLE`, one already idle or
+  real-time stays as it is (Zaparoo's service has had an idle main thread and busy workers). Left
   as they are: the daemon and what it started, MiSTer's main programs and what they started, init, the
-  kernel's threads, real-time programs, FUSE file systems' servers, and udev, bluetoothd,
-  wpa_supplicant and dhcpcd (controllers plugged in or connecting, the network). At the next load of Pinedra
-  Collection or another core, and at the daemon's end, `pinedra_idle.py go` puts them back, with the
-  programs they started meanwhile. `all.cfg`'s `bg_idle=0` (Settings, CPU Activity, Other programs)
-  leaves them as they are. In the benchmark of a game that keeps both cores busy, with a shell daemon
+  kernel's threads, programs whose main thread is real-time, FUSE file systems' servers, and udev,
+  bluetoothd, wpa_supplicant and dhcpcd (controllers plugged in or connecting, the network). At the
+  next load of Pinedra Collection or another core, and at the daemon's end, `pinedra_idle.py go` puts
+  them back, each thread it changed into its own class, with the threads and programs they started
+  meanwhile. `all.cfg`'s `bg_idle=0` (Settings, CPU Activity, Other programs) leaves them as they are. In the benchmark of a game that keeps both cores busy, with a shell daemon
   that takes 15 to 19 % of a core, the frames over 33 ms in 30 seconds went from 138 to 1.
 - **Updates.** When update_all replaces the daemon, the new one takes over at the next core load with
   no program running.

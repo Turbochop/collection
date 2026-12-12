@@ -13,19 +13,27 @@ in SCHED_IDLE, 8 with it stopped.
 
 Left as they are: the daemon and everything it started (the game, Pinedra Collection), MiSTer's main
 program and everything it started (found by the command pipe it reads, or as a MiSTer* program at the
-card's top: the main programs of ports that bring their own, and their games), init, the kernel's threads, programs in a real-time class or already in SCHED_IDLE,
-the server of a FUSE file system (a game's files on an NTFS drive are read through it), and the system
-programs of KEEP_NAMES (controllers plugged in or connecting, the network).
+card's top: the main programs of ports that bring their own, and their games), init, the kernel's threads,
+programs whose main thread is in a real-time class, the server of a FUSE file system (a game's files on an
+NTFS drive are read through it), and the system programs of KEEP_NAMES (controllers plugged in or
+connecting, the network).
+
+Thread by thread: a program's threads need not share a class. Zaparoo's service has had an idle main
+thread and a dozen busy workers in SCHED_OTHER, which a look at the main thread alone left as they were,
+and a program may keep one thread real-time. hold puts each thread in SCHED_OTHER or SCHED_BATCH into
+SCHED_IDLE and leaves every other one as it is (one already idle, a real-time one).
 
 hold writes what it changed into /tmp/pinedra_idle: a first line "since TICKS" (when the first hold
-ran, in clock ticks after the boot), then a line "PID START CLASS" for each program (START its own
-start in ticks, which tells a process number used again apart). A second hold for the same game adds
-what started since. Extra lines "z PID START TID THREAD_START CLASS" store the
-original class of each changed Zaparoo service thread. go restores those threads individually and puts
-every program the file lists back into its class, and every program in
-SCHED_IDLE that started after the first hold (it inherited the class from one put there), then
-removes the file (and the daemon's mark, /tmp/pinedra_idle.on). Both hold one lock (/tmp/pinedra_idle.lock): a go waits for a hold that has not
-finished. Prints one line for the daemon's log.
+ran, in clock ticks after the boot), then a line "t PID START TID TSTART CLASS" for each thread it put
+into SCHED_IDLE (START and TSTART the process's and the thread's own start in ticks, which tell a number
+used again apart). A second hold for the same game adds what started since. go puts every thread the file
+lists back into its class while it is still idle (one something else moved since is left as it is). Into
+SCHED_OTHER: a thread in SCHED_IDLE that started after the first hold in a program whose threads hold
+changed, and the idle threads of every program in SCHED_IDLE that started after the first hold (each
+inherited the class from a thread put there). Then go removes the file (and the daemon's mark, /tmp/pinedra_idle.on). A file of
+the form before, a line "PID START CLASS" a program, is read as well: those programs' threads back to
+their class. Both hold one lock (/tmp/pinedra_idle.lock): a go waits for a hold that has not finished.
+Prints one line for the daemon's log.
 """
 import fcntl
 import os
@@ -129,133 +137,118 @@ def set_class(pid, cls):
     return n
 
 
-def zaparoo_pid():
-    """Only the running Zaparoo Core service. Never target the MiSTer_Zaparoo frontend."""
+def threads_of(pid):
+    """{tid: (start, class)} of the process's threads, from /proc/PID/task/TID/stat (fields as procs')."""
+    out = {}
     try:
-        with open("/tmp/zaparoo/core.pid") as f:
-            pid = int(f.read().strip())   # written without a newline on some versions
-        if pid > 1:
-            exe = os.readlink("/proc/%d/exe" % pid)
-            with open("/proc/%d/cmdline" % pid, "rb") as f:
-                args = f.read().split(b"\0")
-            if (os.path.dirname(exe) == "/media/fat/zaparoo"
-                    and os.path.basename(exe).split(".")[0] == "zaparoo"
-                    and args[1:3] == [b"-service", b"exec"]):
-                return pid
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def zaparoo_threads(pid, start, workers, restore=False):
-    """The leader can already be IDLE even when the busy reader threads are OTHER.
-    Preserve separate classes and guard both process and thread IDs against reuse."""
-    root = "/proc/%d/task" % pid
-    try:
-        tids = os.listdir(root)
+        tids = os.listdir("/proc/%d/task" % pid)
     except OSError:
-        return 0
-    changed = 0
-    for tid in tids:
+        return out
+    for t in tids:
         try:
-            with open("%s/%s/stat" % (root, tid), "rb") as f:
-                fields = f.read().rsplit(b") ", 1)[1].split()
-            key = (pid, start, int(tid), int(fields[19]))
-            cls = os.sched_getscheduler(int(tid))
-            if restore:
-                target = workers.get(key)
-                if cls != SCHED_IDLE or target not in (SCHED_OTHER, SCHED_BATCH):
-                    continue
-            else:
-                if cls not in (SCHED_OTHER, SCHED_BATCH):
-                    continue
-                target = SCHED_IDLE
-            os.sched_setscheduler(int(tid), target, os.sched_param(0))
-            if not restore:
-                workers.setdefault(key, cls)
-            changed += 1
-        except (OSError, ValueError, IndexError):
+            with open("/proc/%d/task/%s/stat" % (pid, t), "rb") as f:
+                s = f.read().decode("latin-1")
+            w = s[s.rfind(")") + 2:].split()
+            out[int(t)] = (int(w[19]), int(w[38]))
+        except (OSError, IndexError, ValueError):
             continue
-    return changed
+    return out
+
+
+def set_thread(tid, cls):
+    try:
+        os.sched_setscheduler(tid, cls, os.sched_param(0))
+        return True
+    except OSError:
+        return False
 
 
 def read_state():
-    since, rec, workers = None, {}, {}
+    """since; {(pid, start, tid, tstart): class} the threads put into SCHED_IDLE; {pid: (start, class)} the
+    programs of a file of the form before"""
+    since, thr, rec = None, {}, {}
     try:
         with open(STATE) as f:
             for line in f:
                 w = line.split()
                 if len(w) == 2 and w[0] == "since":
                     since = int(w[1])
-                elif len(w) == 6 and w[0] == "z":
-                    workers[tuple(map(int, w[1:5]))] = int(w[5])
+                elif len(w) == 6 and w[0] == "t":
+                    thr[tuple(int(x) for x in w[1:5])] = int(w[5])
                 elif len(w) == 3:
                     rec[int(w[0])] = (int(w[1]), int(w[2]))
     except (OSError, ValueError):
         pass
-    return since, rec, workers
+    return since, thr, rec
 
 
-def write_state(since, rec, workers):
+def write_state(since, thr, rec):
     with open(STATE + ".new", "w") as f:
         f.write("since %d\n" % since)
+        for key, cls in sorted(thr.items()):
+            f.write("t %d %d %d %d %d\n" % (key + (cls,)))
         for p, (start, cls) in sorted(rec.items()):
             f.write("%d %d %d\n" % (p, start, cls))
-        for key, cls in sorted(workers.items()):
-            f.write("z %d %d %d %d %d\n" % (*key, cls))
     os.rename(STATE + ".new", STATE)
 
 
 def hold(daemon):
     ps = procs()
     keep = spared(ps, daemon, {p: opened(p) for p in ps})
-    since, rec, workers = read_state()
+    since, thr, rec = read_state()
     if since is None:
         with open("/proc/uptime") as f:
             since = int(float(f.read().split()[0]) * os.sysconf("SC_CLK_TCK")) - 1
-    service = zaparoo_pid()
     threads = 0
     for p, (name, parent, flags, start, cls) in ps.items():
-        if p in keep or flags & PF_KTHREAD:
+        if p in keep or flags & PF_KTHREAD or cls not in (SCHED_OTHER, SCHED_BATCH, SCHED_IDLE):
             continue
-        if p == service and p not in rec:
-            threads += zaparoo_threads(p, start, workers)
-            continue
-        if cls not in (SCHED_OTHER, SCHED_BATCH):
-            continue
-        n = set_class(p, SCHED_IDLE)
-        if n:
-            rec[p] = (start, cls)
-            threads += n
-    write_state(since, rec, workers)
+        for t, (tstart, tcls) in threads_of(p).items():
+            if tcls in (SCHED_OTHER, SCHED_BATCH) and set_thread(t, SCHED_IDLE):
+                thr.setdefault((p, start, t, tstart), tcls)
+                threads += 1
+    write_state(since, thr, rec)
     return "%d other programs at the lowest priority while the game runs (pinedra_idle.py, %d threads now)" % (
-        len(rec) + bool(workers), threads)
+        len({k[0] for k in thr} | set(rec)), threads)
 
 
 def go():
-    since, rec, workers = read_state()
+    since, thr, rec = read_state()
     for f in (STATE, MARK):
         try:
             os.remove(f)
         except OSError:
             pass
-    if since is None and not rec and not workers:
+    if since is None and not thr and not rec:
         return ""
     ps = procs()
-    back = 0
-    # The PID file can disappear during shutdown. Match the saved process identity.
-    services = {p for p, start, _, _ in workers if p in ps and ps[p][3] == start}
-    for service in services:
-        back += zaparoo_threads(service, ps[service][3], workers, restore=True) > 0
+    back = set()
+    # the programs whose threads hold changed, those still running (the same start: not a number used again)
+    changed = {p: start for p, start, t, tstart in thr if p in ps and ps[p][3] == start}
+    for p, start in changed.items():
+        for t, (tstart, tcls) in threads_of(p).items():
+            if tcls != SCHED_IDLE:
+                continue
+            cls = thr.get((p, start, t, tstart))
+            if cls is None:
+                if since is None or tstart < since:
+                    continue            # idle before the game: its own
+                cls = SCHED_OTHER       # started during the game by a thread put into SCHED_IDLE
+            if set_thread(t, cls):
+                back.add(p)
     for p, (start, cls) in rec.items():
         v = ps.get(p)
         if v and v[3] == start and set_class(p, cls):
-            back += 1
+            back.add(p)
+    # a program started during the game by one put into SCHED_IDLE: its idle threads into SCHED_OTHER (a
+    # real-time one stays)
     for p, (name, parent, flags, start, cls) in ps.items():
-        if (p not in services and p not in rec and cls == SCHED_IDLE
-                and since is not None and start >= since and not flags & PF_KTHREAD):
-            back += set_class(p, SCHED_OTHER) > 0
-    return "%d other programs back to their priority (pinedra_idle.py)" % back
+        if (p not in changed and p not in rec and cls == SCHED_IDLE and since is not None and start >= since
+                and not flags & PF_KTHREAD):
+            for t, (tstart, tcls) in threads_of(p).items():
+                if tcls == SCHED_IDLE and set_thread(t, SCHED_OTHER):
+                    back.add(p)
+    return "%d other programs back to their priority (pinedra_idle.py)" % len(back)
 
 
 def main():

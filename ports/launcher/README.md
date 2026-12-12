@@ -57,6 +57,10 @@ polling); at every core load it looks the core's name up in `cores.txt` and star
   MisterZine's exit chord do nothing, and the OSD leaves the game. Pinedra Collection's Settings,
   CPU Activity has a switch for each (`all.cfg`'s `hold_hybrid=`, `hold_zaparoo=`, `hold_misterzine=`,
   `hold_frontier=`: 0 keeps it running).
+  To keep Zaparoo checking for cards while giving games priority, set **Zaparoo** to **Keeps running**
+  and **Other programs** to **Lowest priority in games**. The Zaparoo service can have an idle
+  main thread and normal-priority workers. The launcher checks each service thread separately and
+  restores the scheduling class of each thread it changed when you leave the game.
 - **Every other program at the lowest priority during a game.** At a game's load the daemon starts
   `pinedra_idle.py hold` in the background, which puts the threads of every other program into Linux's
   `SCHED_IDLE` class: they get a processor core only when the game leaves one, and keep working. Left

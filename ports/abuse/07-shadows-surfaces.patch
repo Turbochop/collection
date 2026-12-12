@@ -1,0 +1,1306 @@
+diff --git a/port/background_light.h b/port/background_light.h
+new file mode 100644
+index 0000000..ad306c2
+--- /dev/null
++++ b/port/background_light.h
+@@ -0,0 +1,273 @@
++#pragma once
++// Included inside scene_fx. Rear surfaces catch a soft pool of light.
++// Keep the illumination in the world grid and the detail in the painted art.
++namespace rear {
++enum Finish : uint8_t { Matte, Pipe, Plate, Mesh, Machine, Far };
++Finish material(int id) {
++    switch(id) {
++#include "background_materials.inc"
++        default:return Matte;
++    }
++}
++struct Back {int x,y;};
++struct Panel {
++    int x,y,l,t,r,b;
++    Finish finish;
++    unsigned grid[4][3];
++    uint8_t lit[3];
++};
++Back metal[80];
++Panel panels[480];
++int backs,count;
++bool ready,snapshot;
++int first,last;
++alignas(64) uint8_t original[H][W];
++void clear(){backs=count=0;ready=snapshot=false;first=H;last=0;}
++void add(int x,int y,int l,int t,int r,int b,Finish m) {
++    if(l>=r || t>=b || count==int(std::size(panels)))return;
++    auto &p=panels[count++];
++    p.x=x;p.y=y;p.l=l;p.t=t;p.r=r;p.b=b;p.finish=m;
++}
++}
++
++// The scrolling bank has its own numbering. Collect the rectangles actually
++// drawn, including repeated columns at the edge of a narrow map.
++void backdrop(int x,int y,int id) {
++    if(((id>=110 && id<=139) || (id>=380 && id<=387)) &&
++       x<W && x+60>0 && y<H && y+30>0 && rear::backs<int(std::size(rear::metal)))
++        rear::metal[rear::backs++]={x,y};
++}
++void scenery(int tx,int ty,int id) {
++    if(!id && !rear::backs)return;
++    int x=30*tx-atmosphere::sx,y=15*ty-atmosphere::sy;
++    int l=std::max(0,x),t=std::max(0,y),r=std::min(W,x+30),b=std::min(H,y+15);
++    if(l>=r || t>=b)return;
++    if(id) {
++        auto m=rear::material(id);
++        if(m!=rear::Matte)rear::add(x,y,l,t,r,b,m);
++        return;
++    }
++    // Only empty cells expose the parallax bank. Never shine through a
++    // cutout, a lamp, a secret passage or a decorative foreground sprite.
++    for(int i=0;i<rear::backs;++i) {
++        const auto &a=rear::metal[i];
++        if(a.x>=r || a.x+60<=l || a.y>=b || a.y+30<=t)continue;
++        rear::add(x,y,std::max(l,a.x),std::max(t,a.y),
++                  std::min(r,a.x+60),std::min(b,a.y+30),rear::Far);
++    }
++}
++void capture_scenery(image *screen) {
++    if(!rear::count)return;
++    // Heat and rear lighting both compare the same undisturbed scene.
++    // Keep this separate from the reflection masks modified during seal.
++    for(int y=0;y<H;++y)memcpy(rear::original[y],screen->scan_line(y),W);
++    rear::snapshot=true;
++}
++
++namespace rear {
++// Each node holds three 6-bit maxima. Ten bits per channel allow a
++// weighted sum of 15 nodes without a carry into the next channel.
++bool illuminate(Panel &p) {
++    bool hit=false;
++#if defined(__ARM_NEON)
++    uint32x4_t redMax[3]{},greenMax[3]{},blueMax[3]{};
++    static const float offsets[4]={0,5,10,15};
++    const auto ys=vaddq_f32(vdupq_n_f32(float(p.y)),vld1q_f32(offsets));
++#endif
++    for(int i=0;i<nl;++i) {
++        const auto &s=sources[i];
++        float radius=s.beam?std::min(s.r,46.f):s.r;
++        float dx=std::max({0.f,s.x-p.x-30,p.x-s.x-s.width});
++        if(dx>=radius)continue;
++        float dy=std::max({0.f,s.y-p.y-15,p.y-s.y-s.span});
++        if(dx*dx+dy*dy>=radius*radius)continue;
++        const int cx=p.x+15,cy=p.y+7;
++        float pass=transmission(cx,cy,int(std::clamp(float(cx),s.x,s.x+s.width)),
++                                 int(std::clamp(float(cy),s.y,s.y+s.span)),true);
++        if(!pass)continue;
++#if !defined(__ARM_NEON)
++        if(!hit)memset(p.grid,0,sizeof(p.grid));
++#endif
++        hit=true;
++        float inv=1.f/(radius*radius);
++        float gain=pass*s.strength*(s.beam?86.f:61.f)/255.f;
++        float red=gain*((s.rgb>>16)&255),green=gain*((s.rgb>>8)&255),blue=gain*(s.rgb&255);
++#if defined(__ARM_NEON)
++        // Four vertical samples per column. Keep the same multiply,
++        // subtract, square and rounding order as the scalar calculation.
++        auto v=vsubq_f32(ys,vminq_f32(vmaxq_f32(ys,vdupq_n_f32(s.y)),vdupq_n_f32(s.y+s.span)));
++        auto vv=vmulq_f32(v,v);
++        for(int k=0;k<3;++k) {
++            float x=p.x+15*k;
++            float u=x-std::clamp(x,s.x,s.x+s.width);
++            auto dd=vaddq_f32(vdupq_n_f32(u*u),vv);
++            auto q=vmaxq_f32(vdupq_n_f32(0),vsubq_f32(vdupq_n_f32(1),vmulq_n_f32(dd,inv)));
++            q=vmulq_f32(q,q);
++            auto peak=[q](uint32x4_t a,float f) {
++                return vmaxq_u32(a,vcvtq_u32_f32(vaddq_f32(vmulq_n_f32(q,f),vdupq_n_f32(.5f))));
++            };
++            redMax[k]=peak(redMax[k],red);
++            greenMax[k]=peak(greenMax[k],green);
++            blueMax[k]=peak(blueMax[k],blue);
++        }
++#else
++        for(int j=0;j<4;++j) {
++            float y=p.y+5*j;
++            float v=y-std::clamp(y,s.y,s.y+s.span);
++            for(int k=0;k<3;++k) {
++                float x=p.x+15*k;
++                float u=x-std::clamp(x,s.x,s.x+s.width);
++                float q=1.f-(u*u+v*v)*inv;
++                if(q<=0)continue;
++                q*=q;
++                auto &old=p.grid[j][k];
++                auto peak=[q](unsigned a,float f){return std::max(a&63u,std::min(63u,unsigned(q*f+.5f)));};
++                old=(peak(old>>20,red)<<20)|(peak(old>>10,green)<<10)|peak(old,blue);
++            }
++        }
++#endif
++    }
++#if defined(__ARM_NEON)
++    if(hit) {
++        uint32x4x3_t rgb;
++        const auto cap=vdupq_n_u32(63);
++        for(int k=0;k<3;++k) {
++            auto r=vshlq_n_u32(vminq_u32(cap,redMax[k]),20);
++            auto g=vshlq_n_u32(vminq_u32(cap,greenMax[k]),10);
++            rgb.val[k]=vorrq_u32(vorrq_u32(r,g),vminq_u32(cap,blueMax[k]));
++        }
++        vst3q_u32(&p.grid[0][0],rgb);
++    }
++#endif
++    if(!hit)return false;
++    // A channel value of one cannot lift even black by a whole shade:
++    // (255 * 190 * 15) >> 20 is zero. Ignore such cells in both passes.
++    bool visible=false;
++    for(int j=0;j<3;++j) {
++        p.lit[j]=0;
++        for(int k=0;k<2;++k) {
++            unsigned bits=p.grid[j][k]|p.grid[j+1][k]|p.grid[j][k+1]|p.grid[j+1][k+1];
++            if(bits & ~0x100401u){p.lit[j]|=1u<<k;visible=true;}
++        }
++    }
++    return visible;
++}
++// Only the Pinedra 384x240 path uses this cached working surface.
++alignas(64) uint32_t frame[W*H];
++void seal(image *screen) {
++    if(!nl || !count || !snapshot)return;
++    constexpr int gain[]={0,190,152,108,136,101};
++    static uint8_t response[6][256];
++    static unsigned previous[256]{};
++    if(memcmp(previous,lut,sizeof(previous))) {
++        memcpy(previous,lut,sizeof(previous));
++        for(int i=0;i<256;++i) {
++            unsigned c=lut[i];
++            int v=(((c>>16)&255)+2*((c>>8)&255)+(c&255))>>2;
++            int f=i?std::clamp(std::min((v-14)*5,(206-v)*4),0,255):0;
++            for(int j=1;j<=Far;++j)response[j][i]=(gain[j]*f)>>8;
++        }
++    }
++    for(int i=0;i<count;++i) {
++        auto &p=panels[i];
++        if(block(tile(p.x+atmosphere::sx,30),tile(p.y+atmosphere::sy,15)) || !illuminate(p)){p.finish=Matte;continue;}
++        ready=true;
++        first=std::min(first,p.t);last=std::max(last,p.b);
++        auto *table=response[p.finish];
++        for(int y=p.t;y<p.b;++y) {
++            const auto *old=original[y];
++            auto *weight=reflection::surfaceInk+y*W;
++            auto *now=screen->scan_line(y);
++            const auto *sprite=owner+y*W;
++            unsigned mask=p.lit[(y-p.y)/5];
++            if(!mask)continue;
++            int x=(mask&1)?p.l:std::max(p.l,p.x+15);
++            int end=(mask&2)?p.r:std::min(p.r,p.x+15);
++#if defined(__ARM_NEON)
++            for(;x+8<=end;x+=8) {
++                auto same=vceq_u8(vld1_u8(now+x),vld1_u8(old+x));
++                auto clear=vmovn_u16(vceqq_u16(vld1q_u16(sprite+x),vdupq_n_u16(0)));
++                uint8_t weights[8];
++                for(int j=0;j<8;++j)weights[j]=table[old[x+j]];
++                vst1_u8(weight+x,vand_u8(vand_u8(same,clear),vld1_u8(weights)));
++            }
++#endif
++            for(;x<end;++x)weight[x]=(!sprite[x] && now[x]==old[x])?table[old[x]]:0;
++        }
++    }
++}
++#if defined(__ARM_NEON)
++// The exact scalar expression needs 26 bits before the final shift.
++// Multiply the 8-bit factors first and widen the product for the falloff.
++inline uint8x8_t lift(uint8x8_t v,uint8x8_t scale,uint16x8_t amount) {
++    auto f=vmull_u8(vmvn_u8(v),scale);
++    auto lo=vmull_u16(vget_low_u16(f),vget_low_u16(amount));
++    auto hi=vmull_u16(vget_high_u16(f),vget_high_u16(amount));
++    auto q=vcombine_u16(vshrn_n_u32(lo,16),vshrn_n_u32(hi,16));
++    return vadd_u8(v,vshrn_n_u16(q,4));
++}
++inline uint8x8x4_t shade8(int k,unsigned c,unsigned step) {
++    static constexpr uint32_t offsets[]={0,1,2,3};
++    auto lo=vmlaq_n_u32(vdupq_n_u32(c),vld1q_u32(offsets),step);
++    auto hi=vaddq_u32(lo,vdupq_n_u32(4*step));
++    auto col=vld4_u8(reinterpret_cast<const uint8_t*>(frame+k));
++    auto scale=vbic_u8(vld1_u8(reflection::surfaceInk+k),col.val[3]);
++    auto mask=vdupq_n_u16(1023);
++    auto b=vandq_u16(mask,vcombine_u16(vmovn_u32(lo),vmovn_u32(hi)));
++    auto g=vandq_u16(mask,vcombine_u16(vshrn_n_u32(lo,10),vshrn_n_u32(hi,10)));
++    auto r=vcombine_u16(vmovn_u32(vshrq_n_u32(lo,20)),vmovn_u32(vshrq_n_u32(hi,20)));
++    col.val[0]=lift(col.val[0],scale,b);
++    col.val[1]=lift(col.val[1],scale,g);
++    col.val[2]=lift(col.val[2],scale,r);
++    return col;
++}
++#endif
++void upload() {
++    for(int i=0;i<count;++i) {
++        const auto &p=panels[i];
++        if(p.finish==Matte)continue;
++        int l=std::max(p.l,gpu_light::x0),r=std::min(p.r,gpu_light::x1);
++        for(int y=std::max(p.t,gpu_light::y0);y<std::min(p.b,gpu_light::y1);++y) {
++            unsigned mask=p.lit[(y-p.y)/5];
++            if(!mask)continue;
++            unsigned f=(y-p.y)%5;
++            auto *a=p.grid[(y-p.y)/5],*b=p.grid[(y-p.y)/5+1];
++            auto mix=[&](int n) {
++                unsigned v=a[n]*(5-f)+b[n]*f;
++                return (((v>>20)/5)<<20)|((((v>>10)&1023)/5)<<10)|((v&1023)/5);
++            };
++            auto *row=frame+y*W;
++            unsigned left=mix(0);
++            for(int seg=0;seg<2;++seg) {
++                unsigned right=mix(seg+1),step=right-left;
++                int start=p.x+15*seg,x=std::max(l,start),end=std::min(r,start+15);
++                unsigned c=left*15+step*(x-start);
++                left=right;
++                if(!(mask&(1u<<seg)))continue;
++#if defined(__ARM_NEON)
++                // Two loads before either store. Their shared middle pixel
++                // has the same value and is shaded only once.
++                if(end-x==15) {
++                    int k=y*W+x;
++                    auto a0=shade8(k,c,step),a1=shade8(k+7,c+7*step,step);
++                    vst4_u8(reinterpret_cast<uint8_t*>(frame+k),a0);
++                    vst4_u8(reinterpret_cast<uint8_t*>(frame+k+7),a1);
++                    continue;
++                }
++#endif
++                for(;x<end;++x,c+=step) {
++                    int k=y*W+x;
++                    int scale=reflection::surfaceInk[k];
++                    unsigned rgb=row[x];
++                    if(!scale || (rgb>>24))continue;
++                    auto brighten=[scale](unsigned v,unsigned amount) {
++                        v&=255;
++                        return v+(((255-v)*scale*(amount&1023))>>20);
++                    };
++                    row[x]=(brighten(rgb>>16,c>>20)<<16)|(brighten(rgb>>8,c>>10)<<8)|brighten(rgb,c);
++                }
++            }
++        }
++    }
++}
++} // rear
+diff --git a/port/background_materials.inc b/port/background_materials.inc
+new file mode 100644
+index 0000000..a52adf4
+--- /dev/null
++++ b/port/background_materials.inc
+@@ -0,0 +1,43 @@
++// Opaque, nonblocking scenery in the foreground tile bank only.
++        case 128: case 129: case 130: case 137: case 141: case 157:
++        case 160: case 200: case 201: case 203: case 204: case 211:
++        case 212: case 216: case 217: case 223: case 224: case 225:
++        case 226: case 227: case 228: case 229: case 230: case 231:
++        case 232: case 233: case 234: case 236: case 330: case 331:
++        case 332: case 336: case 337: case 345: case 352: case 353:
++        case 363: case 364: case 365: case 369: case 370: case 371:
++        case 372: case 377: case 378: case 379: case 380: case 381:
++        case 382: case 383: case 384: case 385: case 386: case 387:
++        case 408: case 417: case 418: case 419: case 420: case 453:
++        case 454: case 455: case 456: case 457:
++            return Pipe;
++        case 96: case 108: case 109: case 111: case 114: case 148:
++        case 149: case 150: case 151: case 202: case 205: case 206:
++        case 207: case 210: case 218: case 219: case 220: case 320:
++        case 325: case 326: case 328: case 333: case 339: case 340:
++        case 356: case 360: case 367: case 368: case 374: case 375:
++        case 376: case 395: case 397: case 399: case 405: case 407:
++        case 412: case 1250: case 1251: case 1253: case 1257: case 1258:
++        case 1260: case 1265: case 1266: case 1267: case 1268: case 1269:
++        case 1271: case 1310: case 1311: case 1312: case 1313: case 1314:
++        case 1315: case 1316: case 2200: case 2202: case 2204: case 2205:
++        case 2206: case 2207: case 2210: case 2211: case 2212: case 2213:
++        case 2214: case 2215: case 2217: case 2255: case 2262: case 2263:
++        case 2273: case 2274: case 2275: case 2276: case 2278: case 2279:
++        case 2282:
++            return Plate;
++        case 117: case 118: case 119: case 121: case 123: case 124:
++        case 126: case 127: case 138: case 139: case 142: case 152:
++        case 155: case 221: case 222: case 302: case 308: case 311:
++        case 312: case 314: case 321: case 324: case 338: case 359:
++        case 361: case 366: case 388: case 389: case 393: case 394:
++        case 400: case 406: case 411: case 413: case 428: case 429:
++        case 1252: case 1273:
++            return Mesh;
++        case 120: case 125: case 143: case 156: case 158: case 159:
++        case 208: case 213: case 214: case 215: case 329: case 334:
++        case 391: case 396: case 401: case 402: case 403: case 404:
++        case 409: case 2061: case 2062: case 2063: case 2064: case 2065:
++        case 2066: case 2067: case 1303: case 1318: case 1332: case 1333:
++        case 1334:
++            return Machine;
+diff --git a/port/cast_draw.h b/port/cast_draw.h
+new file mode 100644
+index 0000000..b79d183
+--- /dev/null
++++ b/port/cast_draw.h
+@@ -0,0 +1,177 @@
++#pragma once
++// Included inside scene_fx after contact_draw.h. The spans belong to this
++// draw only. Neither game object pointers nor a previous pose survive a frame.
++namespace projection {
++constexpr int Radius=80, Width=2*Radius+1, Rows=15, Limit=7;
++struct Pose {
++    int id,first,last,x,foot;
++};
++struct Plan {
++    Pose pose;
++    int ground;
++    float skew,opacity,priority;
++};
++Pose poses[64],upper{};
++int count=0;
++void clear() {count=0;upper={};}
++void remember(int id,int first,int last,int x,int foot,bool casts) {
++    Pose p{id,first,last,x,foot};
++    if(!casts) {
++        // In the single player renderer the weapon and torso are drawn
++        // separately from Nick's legs, sometimes before the lower half.
++        if(bodies[id].kind==Armour && std::abs(x-px)<40 && std::abs(foot-py)<30)
++            upper=p;
++        return;
++    }
++    if(count<int(std::size(poses)))poses[count++]=p;
++    else if(bodies[id].kind==Armour)poses[count-1]=p;
++}
++
++// Sample each light at the same nearest point and with the same line of
++// sight as sprite highlights. A cubic weight favors the dominant light but
++// stays continuous as two fixtures trade places in the brightness ranking.
++bool plan(const Pose &p,Plan &out) {
++    bool player=bodies[p.id].kind==Armour;
++    // Sample at the player's world pivot. The hip artwork shifts a few
++    // pixels on a turn, which must not redirect a stationary light.
++    int x=player?int(px):p.x,y=player?p.foot-17:bodies[p.id].y;
++    float dx=x-px,dy=y-py;
++    float proximity=player?1.f:clamp01((196.f*196.f-dx*dx-dy*dy)/(196.f*196.f-140.f*140.f));
++    if(proximity<=0 || p.x<0 || p.x>=W || p.foot< -32 || p.foot>=H)return false;
++    int ground=contact::below(p.x,std::max(0,p.foot-3));
++    if(ground>=H || ground-p.foot>32)return false;
++    float weight=0,dir=0,peak=0;
++    for(int i=0;i<nl;i++) {
++        const auto &s=sources[i];
++        float u=s.width>0?std::clamp(float(x),s.x,s.x+s.width):s.x;
++        float a=u-x;
++        if(std::abs(a)>=s.r)continue;
++        float v=std::clamp(float(y),s.y,s.y+s.span),b=v-y;
++        float fall=1-(a*a+b*b)/(s.r*s.r);
++        if(fall<=0)continue;
++        float amount=fall*fall*s.strength;
++        if(amount<=.045f)continue;
++        amount*=transmission(x,y,int(u),int(v));
++        if(amount<=.045f)continue;
++        // High lamps shorten the projection. Low sources, including lava,
++        // can graze the floor without projecting through an entire room.
++        float h=std::max(17.f,13.f-b);
++        float w=amount*amount*amount;
++        weight+=w;
++        dir-=w*a/std::sqrt(a*a+h*h);
++        peak=std::max(peak,amount);
++    }
++    if(weight<=0)return false;
++    float skew=dir/weight;
++    float lift=clamp01(1-(ground-p.foot)/33.f);
++    float strength=clamp01((peak-.045f)*1.65f)*proximity*lift*lift;
++    // A directly overhead light collapses into the contact shadow.
++    strength*=.25f+.75f*clamp01(std::abs(skew)*1.9f);
++    if(strength<.035f)return false;
++    out={p,ground,1.50f*skew,strength*(player?176.f:150.f),
++         player?2.f:strength/(1.f+(dx*dx+dy*dy)/18000.f)};
++    return true;
++}
++
++// Rasterize horizontal runs into a small mask in floor coordinates. Four
++// vertical sprite rows cover one row of depth. Fractional endpoints keep
++// a sliding light from moving the silhouette in whole-pixel steps.
++struct Mask {
++    uint8_t coverage[Rows][Width];
++    int left[Rows],right[Rows];
++    void reset() {
++        memset(coverage,0,sizeof(coverage));
++        std::fill_n(left,Rows,Width);std::fill_n(right,Rows,0);
++    }
++    void add(const Plan &p,const Pose &part) {
++        for(int i=part.first;i<part.last;++i) {
++            int k=runs[i].at,z=p.ground-k/W;
++            if(z< -3 || z>=4*(Rows-1))continue;
++            int r=std::max(0,z)/4;
++            int x=k%W-p.pose.x;
++            // The ground plane recedes slightly away from the feet.
++            float scale=1.f-.006f*std::max(z,0);
++            float a=Radius+x*scale+z*p.skew;
++            float b=a+runs[i].len*scale;
++            if(b<=0 || a>=Width)continue;
++            a=std::max(0.f,a);b=std::min(float(Width),b);
++            int l=int(a),h=int(b);
++            auto row=coverage[r];
++            left[r]=std::min(left[r],l);right[r]=std::max(right[r],std::min(Width,h+1));
++            row[l]=std::max(row[l],uint8_t(255.f*(std::min(b,float(l+1))-a)));
++            if(h>l+1)memset(row+l+1,255,h-l-1);
++            if(h>l && h<Width)row[h]=std::max(row[h],uint8_t(255.f*(b-h)));
++        }
++    }
++    void paint(const Plan &p) {
++        // Follow a connected top surface away from the anchor, stopping
++        // at a shaft, the end of a moving platform or a steep step.
++        int floor[Width];
++        std::fill_n(floor,Width,H);
++        floor[Radius]=p.ground;
++        int lo=Width,hi=0;
++        for(int r=0;r<Rows;r++){
++            lo=std::min(lo,left[r]);hi=std::max(hi,right[r]);
++        }
++        if(lo>=hi)return;
++        lo=std::clamp(lo-5,0,Radius);hi=std::clamp(hi+5,Radius+1,Width);
++        for(int sign:{-1,1}) {
++            int prev=p.ground;
++            for(int u=Radius+sign;u>=lo && u<hi;u+=sign) {
++                int x=p.pose.x+u-Radius;
++                if(x<0 || x>=W)break;
++                int sy=contact::below(x,std::max(0,prev-2));
++                if(sy>=H || std::abs(sy-prev)>2)break;
++                floor[u]=prev=sy;
++            }
++        }
++        // The farther the projection is from the caster, the wider and
++        // fainter its penumbra. A sliding sum keeps cost independent of blur.
++        uint8_t blur[Rows+2][Width]{};
++        for(int r=0;r<Rows;r++) {
++            if(left[r]>=right[r])continue;
++            int radius=1+r/3;
++            int sum=0;
++            int a=std::max(0,left[r]-radius),b=std::min(Width,right[r]+radius);
++            int gain=int(p.opacity*(1.f-r*.046f)*256.f/(2*radius+1));
++            for(int j=a;j<a+radius && j<Width;++j)sum+=coverage[r][j];
++            for(int j=a;j<b;++j) {
++                if(j+radius<Width)sum+=coverage[r][j+radius];
++                blur[r+1][j]=uint8_t((sum*gain)>>16);
++                if(j>=radius)sum-=coverage[r][j-radius];
++            }
++        }
++        for(int u=lo;u<hi;++u) {
++            if(floor[u]>=H)continue;
++            int x=p.pose.x+u-Radius,k=floor[u]*W+x;
++            int n=std::min(Rows,int(contact::floorEnd[k])-floor[u]+1);
++            for(int r=0;r<n;++r,k+=W) {
++                int opacity=(blur[r][u]+2*blur[r+1][u]+blur[r+2][u]+2)/4;
++                if(opacity)contact::deposit(k,opacity);
++            }
++        }
++    }
++};
++void draw() {
++    Plan list[Limit];
++    int n=0;
++    for(int i=0;i<count;++i) {
++        Plan p;
++        if(!plan(poses[i],p))continue;
++        int j=n;
++        if(n==Limit && list[n-1].priority>=p.priority)continue;
++        if(n==Limit)--j;
++        else ++n;
++        while(j>0 && list[j-1].priority<p.priority){list[j]=list[j-1];--j;}
++        list[j]=p;
++    }
++    Mask mask;
++    for(int i=0;i<n;i++) {
++        const auto &p=list[i];
++        mask.reset();
++        mask.add(p,p.pose);
++        if(upper.id && bodies[p.pose.id].kind==Armour)mask.add(p,upper);
++        mask.paint(p);
++    }
++}
++}
+diff --git a/port/contact_draw.h b/port/contact_draw.h
+new file mode 100644
+index 0000000..c85355c
+--- /dev/null
++++ b/port/contact_draw.h
+@@ -0,0 +1,275 @@
++#pragma once
++// Included in scene_fx in video.cpp. Coordinates match the indexed game image.
++namespace contact {
++constexpr int MaxDrop=40;
++uint32_t floors[W][(H+31)/32+2];
++// Valid only at set floor bits. A tapered platform can be thinner than
++// the contact blur at either end.
++uint8_t floorEnd[W*H],opacity[W*H];
++int touched[16384],used=0;
++// Debris highlighting samples only one sprite per tile. Protect the ink
++// of every object independently, even in a pile or without highlights.
++// Two padding words on each side allow sprites to straddle the viewport.
++uint32_t covered[H][W/32+4];
++int shapes=0;
++void clear() {
++    while(used)opacity[touched[--used]]=0;
++    memset(floors,0,sizeof(floors));
++    shapes=0;
++    memset(covered,0,sizeof(covered));
++}
++int below(int x,int y) {
++    int word=y>>5;
++    uint32_t bits=floors[x][word] & (~0u<<(y&31));
++    // At most three words cover a short jump, even on a word boundary.
++    if(!bits)bits=floors[x][++word];
++    if(!bits)bits=floors[x][++word];
++    return bits?word*32+__builtin_ctz(bits):H+MaxDrop;
++}
++inline void deposit(int k,int strength) {
++    if(strength<=opacity[k])return;
++    if(!opacity[k]) {
++        if(used==int(std::size(touched)))return;
++        touched[used++]=k;
++    }
++    opacity[k]=uint8_t(strength); // maximum, including across object classes
++}
++// Running boots leave the ground independently. Retain the lowest ink
++// in each column, so a raised toe makes a softer mark than a planted heel.
++struct Stride {
++    static constexpr int radius=24;
++    static constexpr uint8_t weight[]={160,145,109,68,40,21,9};
++    uint8_t sole[2*radius+1];
++    void span(int start,int len,int lift) {
++        int a=std::max(0,start+radius),b=std::min(2*radius+1,start+radius+len);
++        if(a<b)std::fill(sole+a,sole+b,weight[lift]); // spans arrive top to bottom
++    }
++    float balance()const {
++        // Two planted soles share the weight of one loaded foot. Avoid a
++        // sudden gain when switching to the wider standing silhouette.
++        int total=0;
++        for(auto v:sole)total+=v;
++        return total>1220?1220.f/total:1.f;
++    }
++    float contact(int x)const {
++        int sum=0;
++        // Compact triangular filter keeps a one-pixel toe from popping.
++        for(int i=-5;i<=5;++i)
++            if(unsigned(x+i+radius)<std::size(sole))sum+=(6-std::abs(i))*sole[x+i+radius];
++        return sum*(1.f/36);
++    }
++};
++void cast(int left,int right,int foot,const Stride *stride=nullptr) {
++    if(left>right || foot< -MaxDrop || foot>=H)return;
++    // The outermost opaque pixels of the last few rows follow the stance,
++    // including mirroring. A narrow stride naturally merges the two contacts.
++    int mid=(left+right)/2, half=std::min(22,(right-left+1)/2);
++    int spread=std::max(0,half-4);
++    int width=stride?Stride::radius:half+10;
++    float inv=1.f/(width*width);
++    float balance=stride?stride->balance():1.f;
++    for(int x=std::max(0,mid-width);x<=std::min(W-1,mid+width);++x) {
++        int floor=below(x,std::max(0,foot-3)),height=std::max(0,floor-foot-1);
++        if(floor>=H || height>=MaxDrop)continue;
++        int dx=std::abs(x-mid),toe=dx-spread;
++        float fade=1-height*(1.f/MaxDrop);
++        float soft=1.f-dx*dx*inv;
++        float hard=stride?1.f:1.f-toe*toe*(1.f/59);
++        float boot=stride?stride->contact(x-mid)*balance:94.f;
++        float fill=stride?52.f:139.f;
++        float grip=std::max(0.f,1.f-height*.14f);
++        int end=floorEnd[floor*W+x];
++        for(int j=0;j<7 && floor+j<=end;++j) {
++            float dy=j-1.55f;
++            float a=std::max(0.f,soft-dy*dy*.026f);
++            float b=std::max(0.f,hard-j*j*.083f);
++            int strength=int(fade*fade*(fill*a*a+boot*grip*b*b));
++            deposit((floor+j)*W+x,strength);
++        }
++    }
++}
++bool receiver(int k) {
++    bool prop=(covered[k/W][(k%W)/32+2] & (1u<<(k%32)))!=0;
++    return !prop && (!owner[k] || bodies[owner[k]].kind==Walkway);
++}
++uint32_t darken(uint32_t p,int amount) {
++    uint32_t f=256-amount;
++    // Every channel in the active palette is at least its floor, so this
++    // packed subtraction cannot borrow across channels. Keep world alpha 0.
++    p=(p&0xffffffu)-palette_floor;
++    return palette_floor+(((((p&0xff00ffu)*f)>>8)&0xff00ffu) | ((((p&0xff00u)*f)>>8)&0xff00u));
++}
++void upload(void *dst,int pitch) {
++    for(int i=0;i<used;++i) {
++        int k=touched[i],y=k/W,x=k%W;
++        if(!receiver(k) || y<gpu_light::y0 || y>=gpu_light::y1 ||
++           x<gpu_light::x0 || x>=gpu_light::x1)continue;
++        uint8_t index=presentation_screen->scan_line(y)[x];
++        if(index!=gpu_light::base[k])continue;
++        // Scale the original RGB in the existing write-only upload. Keep
++        // alpha clear for the subsequent GPU lighting and HUD restore passes.
++        auto row=reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(dst)+y*pitch);
++        row[x]=darken(lut[index],opacity[k]);
++    }
++}
++}
++namespace contact {
++// Many pieces in one pile share a handful of animation frames. Decode
++// each shape once per frame, including the soft patch for level ground.
++// The cache holds no game object and is invalidated by clear() every frame.
++struct Shape {
++    uintptr_t key;
++    FloorObject kind;
++    int center,radius,reach,gap,rows;
++    float inverseReach,weight[33];
++    uint8_t flat[33][7];
++    uint32_t lo[48],hi[48];
++    static constexpr int wide[]={185,256,236,175,103,42,9};
++    static constexpr int small[]={190,256,188,84,16};
++    int strength(int dx,int height)const {
++        float fade=1.f-height*inverseReach;
++        return int(weight[dx]*fade*fade);
++    }
++    void decode(TransImage *sprite,FloorObject type) {
++        const auto size=sprite->Size();
++        auto data=sprite->Data();
++        key=reinterpret_cast<uintptr_t>(data);
++        kind=type;
++        int left=size.x,right=-1,ink=0,bottom=-1;
++        radius=0;
++        for(int j=0;j<size.y;++j) {
++            uint64_t bits=0;
++            for(int i=0;i<size.x;) {
++                i+=*data++;
++                if(i>=size.x)break;
++                int n=*data++;
++                if(!n || i+n>size.x){key=0;return;}
++                left=std::min(left,i);right=std::max(right,i+n-1);
++                ink+=n;bottom=j;
++                bits|=(~uint64_t(0)>>(64-n))<<i;
++                data+=n;i+=n;
++            }
++            lo[j]=uint32_t(bits);hi[j]=uint32_t(bits>>32);
++        }
++        if(!ink || (kind==FloorObject::Part && ink<56))return;
++        const bool body=kind==FloorObject::Body,pickup=kind==FloorObject::Pickup;
++        const int width=right-left+1;
++        center=(left+right)/2;
++        radius=body?std::min(32,width/2+6):
++               pickup?std::clamp(width/2+2,5,16):std::clamp(width/2+3,6,15);
++        reach=body?40:pickup?36:30;
++        int amount=body?152:pickup?102:std::min(132,81+ink/4);
++        gap=size.y-1-bottom;
++        bool broad=body;
++        if(kind==FloorObject::Sphere) {
++            // Keep one footprint across the 49..51 pixel rolling poses.
++            broad=width>40;
++            radius=broad?28:17;
++            reach=broad?48:32;
++            amount=broad?180:139;
++        }
++        inverseReach=1.f/reach;
++        rows=broad?int(std::size(wide)):int(std::size(small));
++        float inv=1.f/(radius*radius);
++        for(int dx=0;dx<=radius;++dx) {
++            float edge=1.f-dx*dx*inv;
++            weight[dx]=amount*edge*(body?1.f:edge);
++            int peak=strength(dx,gap);
++            for(int j=0;j<rows;++j)flat[dx][j]=(peak*(broad?wide:small)[j])>>8;
++        }
++    }
++    void protect(int x,int y,int w,int h)const {
++        int word=(x+64)/32,shift=(x+64)%32;
++        for(int j=std::max(0,-y);j<std::min(h,H-y);++j) {
++            auto dst=covered[y+j]+word;
++            dst[0]|=lo[j]<<shift;
++            if(shift)dst[1]|=lo[j]>>(32-shift);
++            if(w>32) {
++                dst[1]|=hi[j]<<shift;
++                if(shift)dst[2]|=hi[j]>>(32-shift);
++            }
++        }
++    }
++};
++Shape cache[64];
++Shape &shape_for(TransImage *sprite,FloorObject kind) {
++    uintptr_t key=reinterpret_cast<uintptr_t>(sprite->Data());
++    // A pile can contain hundreds of copies of a few shapes. These are
++    // hints into this frame's cache, always revalidated after reset.
++    static uint8_t recent[128]{};
++    auto &hint=recent[((key>>3)^(key>>10))&127];
++    if(hint<shapes && cache[hint].key==key && cache[hint].kind==kind)return cache[hint];
++    for(int i=0;i<shapes;++i)
++        if(cache[i].key==key && cache[i].kind==kind){hint=uint8_t(i);return cache[i];}
++    // Cap memory, never drop a shadow when there are many distinct frames.
++    auto &s=cache[shapes<int(std::size(cache))?shapes++:shapes-1];
++    hint=uint8_t(&s-cache);
++    s.decode(sprite,kind);
++    return s;
++}
++}
++// ROB1's ten poses have the same base (columns 0..36) and a spinning
++// head. Use their fixed centres relative to the sprite pivot at column 50.
++// Tracing the moving tips would make half the shadow disappear each turn.
++void cleaner_shadow(int x,int foot,int direction) {
++    int dir=direction<0?-1:1;
++    int base=x-32*dir,rotor=x+6*dir;
++    contact::cast(base-18,base+18,foot);
++    contact::cast(rotor-14,rotor+14,foot-6);
++}
++// Called before the sprite-lighting budget or per-tile debris limit.
++void object_shadow(TransImage *sprite,int x,int y,FloorObject kind,int depth,std::optional<int> axis) {
++    using namespace contact;
++    const auto size=sprite->Size();
++    int foot=y+size.y-1;
++    if(x>=W || x+size.x<=0 || y>=H || foot<0 || size.x>64 || size.y>48)return;
++    auto &s=shape_for(sprite,kind);
++    if(!s.key)return;
++    s.protect(x,y,size.x,size.y);
++    if(!config.contacts || !s.radius)return;
++    int mid=axis.value_or(x+s.center);
++    int probe=std::max(0,foot-depth-3);
++    if(probe>=H)return;
++    for(int sx=std::max(0,mid-s.radius);sx<=std::min(W-1,mid+s.radius);++sx) {
++        // Look up the rising side of a 1:2 ramp beneath the round silhouette.
++        int dx=std::abs(sx-mid);
++        int floor=below(sx,axis?std::max(0,probe-dx/2):probe);
++        if(floor>=H)continue;
++        int height=std::max(0,floor-foot+depth-1)+s.gap;
++        if(height>=s.reach)continue;
++        int start=floor+depth;
++        int rows=std::min(s.rows,int(floorEnd[floor*W+sx])-start+1);
++        int k=start*W+sx;
++        if(height==s.gap) {
++            for(int j=0;j<rows;++j,k+=W)deposit(k,s.flat[dx][j]);
++        } else {
++            int peak=s.strength(dx,height);
++            auto profile=s.rows==int(std::size(Shape::wide))?Shape::wide:Shape::small;
++            for(int j=0;j<rows;++j,k+=W)deposit(k,(peak*profile[j])>>8);
++        }
++    }
++}
++// Accept the upper, walkable edges of a collision outline. Store the last
++// free pixel at each column (the same convention as a standing actor's y).
++void surface(int x,int y,const uint8_t *points,int count,int direction) {
++    if(count<2 || y>=H+1)return;
++    int top=255,bottom=0;
++    for(int i=0;i<count;++i) {
++        top=std::min(top,int(points[2*i+1]));
++        bottom=std::max(bottom,int(points[2*i+1]));
++    }
++    int end=std::min(H-1,y+bottom);
++    for(int i=1;i<count;++i,points+=2) {
++        int a=x+direction*points[0],b=x+direction*points[2];
++        int u=points[1],v=points[3];
++        if(a==b || std::min(u,v)>top || std::abs(v-u)>std::abs(b-a))continue;
++        if(a>b){std::swap(a,b);std::swap(u,v);}
++        for(int sx=std::max(0,a);sx<=std::min(b,W-1);++sx) {
++            int sy=y+u-1+(u==v?0:(v-u)*(sx-a)/(b-a));
++            if(unsigned(sy)<H) {
++                contact::floors[sx][sy>>5]|=1u<<(sy&31);
++                contact::floorEnd[sy*W+sx]=uint8_t(end);
++            }
++        }
++    }
++}
+diff --git a/port/deck_materials.inc b/port/deck_materials.inc
+new file mode 100644
+index 0000000..0cb68af
+--- /dev/null
++++ b/port/deck_materials.inc
+@@ -0,0 +1,63 @@
++// Foreground surface families in the installed tile banks. The audit
++// reads these cases directly. Fields are finish, face depth, left and
++// right bevels, and signed fall (one row per two horizontal pixels).
++// Descending metal ramp
++case 18: case 166: case 661: case 665: return {226,7,0,0,1};
++// Ascending metal ramp
++case 19: case 164: case 662: return {226,7,0,0,-1};
++// Wide descending ramp
++case 20: return {196,7,0,0,1};
++// Wide ascending ramp
++case 22: return {196,7,0,0,-1};
++// Brushed deck
++case 26: case 47: return {245,8};
++// Left deck end
++case 14: case 31: case 41: return {174,8,1};
++// Right deck end
++case 15: case 32: return {174,8,0,1};
++// Hatch
++case 39: return {140,5};
++// Dark deck
++case 42: return {174,8};
++// Column cap
++case 50: return {169,8,1,1};
++// Service surface
++case 28: return {62,4};
++// Damaged metal
++case 65: case 66: case 69: case 76: case 77: return {85,8};
++// Shattered metal
++case 53: return {57,6};
++// Grate edge
++case 82: case 93: return {159,8};
++// Open mesh
++case 83: case 92: return {88,6};
++// Worn deck
++case 85: case 86: return {139,8};
++// Split end
++case 99: return {150,7,0,2};
++// Buried left plate
++case 546: return {112,8,1};
++// Buried right plate
++case 547: return {112,8,0,1};
++// Left pillar
++case 607: return {168,8,1};
++// Right pillar
++case 610: return {168,8,0,1};
++// Solid deck
++case 660: return {224,8};
++// Organic edge
++case 732: return {88,5};
++// Organic platform
++case 755: case 756: case 757: case 758: case 759: case 760: case 761: case 762: case 763: case 764: return {84,11};
++// Pale alloy
++case 1204: case 1205: case 1206: case 1211: case 1212: case 1231: case 1237: return {132,7};
++// Pale lip
++case 1208: case 1210: case 1236: return {106,5};
++// Cracked alloy
++case 1224: return {90,7};
++// Grate ends
++case 2069: case 2071: case 2072: return {170,8};
++// Perforated mesh
++case 2070: return {76,7};
++// Dark alloy
++case 2258: case 2265: case 2266: case 2267: case 2271: case 2272: case 2281: return {184,8};
+diff --git a/port/reflection_draw.h b/port/reflection_draw.h
+new file mode 100644
+index 0000000..0ca70d8
+--- /dev/null
++++ b/port/reflection_draw.h
+@@ -0,0 +1,290 @@
++#pragma once
++// Included in scene_fx. Faces are indexed by world tile and clipped against
++// the actual painted top. A ramp can span three rows of the foreground map.
++namespace reflection {
++struct Surface {
++    int finish,depth,left=0,right=0,rake=0;
++};
++Surface material(int id) {
++    switch(id) {
++#include "deck_materials.inc"
++        default:return {};
++    }
++}
++struct Plate {
++    int x,y,back,front,finish,rake,bevelL,bevelR,rear;
++    int drop(int u)const {return 1+((rake>0?u:29-u)>>1);}
++    // Horizontal interval of painted metal for one scanline. The fractional
++    // landing at the foot of an incline belongs to the next tile down.
++    void bounds(int z,int &a,int &b)const {
++        if(rake) {
++            int first=std::max(0,2*(z-7));
++            int last=std::min(30,2*(z+(back?15:0)));
++            a=std::max(a,x+(rake>0?first:30-last));
++            b=std::min(b,x+(rake>0?last:30-first));
++        } else if(z<0) {
++            // The back half of an end plate narrows towards the feet.
++            if(rear==29 || rear==48)a=std::max(a,x+z+15);
++            if(rear==21 || rear==30)b=std::min(b,x+15-z);
++        } else {
++            if(bevelL)a=std::max(a,x+z);
++            if(bevelR)b=std::min(b,x+(bevelR==2?14:30)-z);
++        }
++    }
++};
++struct RGB { int r,g,b; };
++Plate plates[144];
++Lamp panels[96];
++int count=0,indicators=0;
++bool ready=false;
++uint8_t surfaceInk[W*H];
++// A blast can distort the nonblocking rear of a plate. Retain the RGB
++// of those writes without reading back the write-only streaming texture.
++uint32_t bent[W*H];
++inline void bend(int x,int y,uint32_t rgb) {
++    if(ready)bent[y*W+x]=rgb|0x1000000u;
++}
++
++#include "wall_reflection.h"
++
++void clear(){count=indicators=side::count=0;ready=false;}
++}
++
++void wall_edges(int tx,int ty,int id,bool left,bool right) {
++    namespace side=reflection::side;
++    auto m=side::material(id);
++    int x=30*tx-atmosphere::sx,y=15*ty-atmosphere::sy;
++    if(left && m.left)side::add(x,y,-1,m.left,m.shape);
++    if(right && m.right)side::add(x+29,y,1,m.right,m.shape);
++}
++
++void deck(int tx,int ty,int id,int above,int below) {
++    using namespace reflection;
++    auto m=material(id);
++    if(!m.finish || count==int(std::size(plates)))return;
++    int back=0,front=m.depth;
++    if(m.rake) {
++        // A beveled support carries the last seven pixels of a ramp.
++        // A missing or foreground-only support must never become shiny.
++        bool support=m.rake>0 ? below==23 || below==25 || below==664
++                              : below==24 || below==27 || below==663;
++        front=support?15+m.depth:15;
++        if((id==20 && above==16) || (id==22 && above==17))back=14;
++    } else if(m.depth>=7 && (above==21 || above==29 || above==30 || above==48)) {
++        back=15;
++    }
++    const int x=30*tx-atmosphere::sx,y=15*ty-atmosphere::sy;
++    if(x<W && x+30>0 && y-back<H && y+front>0)
++        plates[count++]={x,y,back,front,m.finish,m.rake,m.left,m.right,above};
++}
++
++void panel_light(float x,float y,unsigned color,float power) {
++    using namespace reflection;
++    if(active && config.reflective() && indicators<int(std::size(panels)))
++        panels[indicators++]={x,y,32,power,0,color};
++}
++
++void capture_decks(image *screen) {
++    using namespace reflection;
++    if(!active || !config.reflective())return;
++    if(side::count)side::capture(screen);
++    for(int i=0;i<count;++i) {
++        auto &d=plates[i];
++        int tx=tile(d.x+atmosphere::sx,30),ty=tile(d.y+atmosphere::sy,15);
++        if(covered(tx,ty) || covered(tx,ty-1)) {d.finish=0;continue;}
++        if(d.rake && d.front>15 && covered(tx,ty+1))d.front=15;
++        int x=std::max(0,d.x),n=std::min(W,d.x+30)-x;
++        for(int y=std::max(0,d.y-d.back);y<std::min(H,d.y+d.front);++y)
++            memcpy(surfaceInk+y*W+x,screen->scan_line(y)+x,n);
++    }
++}
++
++namespace reflection {
++void seal(image *screen) {
++    if(!nl && !indicators)return;
++    for(int i=0;i<side::count;++i) {
++        const auto &f=side::faces[i];
++        for(int y=std::max(0,f.y);y<std::min(H,f.y+15);++y) {
++            const auto *now=screen->scan_line(y);
++            auto *old=surfaceInk+y*W;
++            if(atmosphere::options.heat)std::fill(bent+y*W+f.left(),bent+y*W+f.right(),0u);
++            for(int x=f.left();x<f.right();++x)if(now[x]!=old[x])old[x]=0;
++        }
++        ready=true;
++    }
++    for(int i=0;i<count;++i) {
++        const auto &d=plates[i];
++        if(!d.finish)continue;
++        int end=std::min(W,d.x+30);
++        for(int y=std::max(0,d.y-d.back);y<std::min(H,d.y+d.front);++y) {
++            const auto *now=screen->scan_line(y);
++            auto *old=surfaceInk+y*W;
++            int begin=std::max(0,d.x);
++            if(atmosphere::options.heat)std::fill(bent+y*W+begin,bent+y*W+end,0u);
++            for(int x=std::max(0,d.x);x<end;++x)
++                if(now[x]!=old[x])old[x]=0; // props, sprites and foreground overlays
++        }
++        ready=true;
++    }
++}
++
++// Sample the light at the true height of each column. The bank of the
++// ramp tilts its normal toward lights on the downhill side. Project a
++// fraction of that tilt into the broad highlight on the brushed metal.
++bool ramp_profile(const Plate &d,RGB *line,const Lamp &s,bool panel) {
++    const float reach=panel?34.f:s.beam?61.f:s.r*1.32f;
++    const bool lava=s.width>0;
++    const float range=panel?11.f:s.beam?21.f:lava?44.f:std::min(46.f,s.r*.46f);
++    const float lo=s.x-d.x,hi=lo+s.width;
++    const float height=d.y-s.y;
++    if(height < -24 || height>s.span+reach || lo>30+range+reach*.16f || hi< -range-reach*.16f)return false;
++    const int u=std::clamp(int(std::floor(lo)),0,29);
++    // Start in the open half of the receiving cell, one pixel above
++    // the diagonal so a ray to the uphill side can cross the seam.
++    const int sy=d.y+d.drop(u)-2;
++    float pass=transmission(d.x+u,sy,d.x+int(std::floor(std::clamp(15.f,lo,hi))),
++                            std::min(sy,int(std::floor(s.y+s.span))),true);
++    if(pass<=0)return false;
++    const float gain=s.strength*pass*(panel?121.f:s.beam?320.f:lava?125.f:s.span>0?205.f:139.f)/255.f;
++    const float fr=((s.rgb>>16)&255)*gain,fg=((s.rgb>>8)&255)*gain,fb=(s.rgb&255)*gain;
++    const float inv=1.f/range,iv=1.f/reach;
++    bool touched=false;
++    for(int i=0;i<30;++i) {
++        float a=i+.5f;
++        float v=height+(d.rake>0?a:30.f-a)*.5f;
++        if(v < -9 || v>=reach+s.span)continue;
++        float dist=std::max(0.f,v-s.span);
++        float dx=std::clamp(a,lo,hi)-a;
++        float shift=(lava?0.f:.16f)*d.rake*dist;
++        float offset=std::abs(dx-shift);
++        if(offset>=range)continue;
++        float facing=clamp01((v+.5f*d.rake*dx+10.f)*.05f);
++        float q=1-atmosphere::square(offset*inv);
++        float f=q*q*(.32f+.68f*q*q*q*q*q*q*q*q);
++        if(panel)f=.34f*q*q+.66f*clamp01(1-std::min(offset,std::abs(offset-4))* .50f);
++        if(lava)f*=.86f+.14f*std::sin((d.x+atmosphere::sx+i)*.18f+atmosphere::clock*.39f);
++        f*=(1-atmosphere::square(dist*iv))*(.32f+.68f*facing);
++        auto &p=line[i];
++        p.r=std::max(p.r,int(fr*f));p.g=std::max(p.g,int(fg*f));p.b=std::max(p.b,int(fb*f));
++        touched=true;
++    }
++    return touched;
++}
++
++// Evaluate a horizontal profile once per tile. The diffuse shoulder extends
++// beyond the narrow image of the emitter. Max per channel keeps a row of
++// fixtures or a train of overlapping beam samples from bleaching the deck.
++bool profile(const Plate &d,RGB *line,const Lamp &s,bool panel) {
++    if(d.rake)return ramp_profile(d,line,s,panel);
++    float reach=panel?34.f:s.beam?61.f:s.r*1.32f;
++    float v=float(d.y)-s.y;
++    if(v < -9 || v>s.span+reach)return false;
++    const float distance=std::max(0.f,v-s.span);
++    const bool lava=s.width>0;
++    const float range=panel?11.f:s.beam?21.f:lava?44.f:std::min(46.f,s.r*.46f);
++    const float lo=s.x-d.x,hi=lo+s.width;
++    if(lo>30+range || hi< -range)return false;
++    const float t=distance/reach;
++    float power=s.strength*(1-t*t);
++    if(power<.015f)return false;
++    const int hit=d.x+std::clamp(int(std::floor(lo)),1,28);
++    power*=transmission(hit,d.y-1,d.x+int(std::floor(std::clamp(15.f,lo,hi))),
++                        d.y-int(std::ceil(std::max(1.f,distance))));
++    if(power<.015f)return false;
++    float gain=power*(panel?121.f:s.beam?320.f:lava?125.f:s.span>0?205.f:139.f);
++    const float fr=((s.rgb>>16)&255)*(gain/255.f);
++    const float fg=((s.rgb>>8)&255)*(gain/255.f);
++    const float fb=(s.rgb&255)*(gain/255.f);
++    const float inv=1.f/range;
++    const int a=std::max(0,int(lo-range)),b=std::min(30,int(hi+range)+1);
++    for(int i=a;i<b;++i) {
++        float dx=std::max(0.f,std::max(lo-i-.5f,i+.5f-hi))*inv;
++        if(dx>=1)continue;
++        float q=1-dx*dx;
++        float f=q*q*(.32f+.68f*q*q*q*q*q*q*q*q);
++        if(panel) {
++            // Three reflected LED cores across the short fringe.
++            float a=std::abs(lo-i-.5f);
++            float d=std::min(a,std::abs(a-4.f));
++            f=.34f*q*q+.66f*clamp01(1-d*.50f);
++        }
++        if(lava)f*=.86f+.14f*std::sin((d.x+atmosphere::sx+i)*.18f+atmosphere::clock*.39f);
++        auto &p=line[i];
++        p.r=std::max(p.r,int(fr*f));p.g=std::max(p.g,int(fg*f));p.b=std::max(p.b,int(fb*f));
++    }
++    return true;
++}
++
++void upload(void *dst,int pitch) {
++    if(side::count)side::upload(dst,pitch);
++    int budget=448;
++    for(int i=0;i<count && budget;++i) {
++        const auto &d=plates[i];
++        if(!d.finish)continue;
++        RGB line[30]{},trim[30]{};
++        int before=budget;
++        for(int n=0;n<nl && budget;++n)if(profile(d,line,sources[n],false))--budget;
++        for(int n=0;n<indicators && budget;++n)if(profile(d,trim,panels[n],true))--budget;
++        if(before==budget)continue;
++        const int x0=std::max(gpu_light::x0,d.x),x1=std::min(gpu_light::x1,d.x+30);
++        const int y0=std::max(gpu_light::y0,d.y-d.back),y1=std::min(gpu_light::y1,d.y+d.front);
++        const int bankOffset=d.rake*15*tile(d.x+atmosphere::sx,30);
++        // The broad brush marks and hairline scratches belong to the plate.
++        // Use only the untouched scene and palette. SDL's lock is write-only.
++        for(int y=y0;y<y1;++y) {
++            auto *row=reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(dst)+y*pitch);
++            const auto *visible=presentation_screen->scan_line(y);
++            int z=y-d.y,left=x0,right=x1;
++            d.bounds(z,left,right);
++            if(left>=right)continue;
++            int depth=z;
++            int fade=depth<0?250-5*(-depth):250-depth*14;
++            // Low wall lamps reflect just behind the feet. Keep the reflected
++            // strip short, especially on narrow walkways without a rear tile.
++            int fringe=std::max(0,256-(depth+d.back)*(d.back?15:39));
++            if(depth==0 || depth==-6)fade/=3;
++            unsigned seed=unsigned(y+atmosphere::sy)*2654435761u;
++            fade=fade*(186+int(seed>>26))>>8;
++            for(int x=left;x<right;++x) {
++                const int k=y*W+x;
++                const auto &c=line[x-d.x],&pnl=trim[x-d.x];
++                if(!(c.r|c.g|c.b|pnl.r|pnl.g|pnl.b) || !surfaceInk[k] || visible[x]!=gpu_light::base[k])continue;
++                if(config.shadows() && (owner[k] || !contact::receiver(k)))continue;
++                // Use the source art before lighting to break up seams and
++                // preserve their natural contrast, including at low ambient.
++                if(d.rake) {
++                    // Use the distance along the painted band, not the
++                    // screen row. Grain continues through the next tile.
++                    int drop=d.drop(x-d.x);
++                    depth=z-drop;
++                    seed=unsigned(y+atmosphere::sy-drop-bankOffset)*2654435761u;
++                    fade=depth<0?250+depth*5:250-depth*15;
++                    if(depth==0 || depth==-6)fade/=3;
++                    fade=fade*(186+int(seed>>26))>>8;
++                    fringe=std::max(0,256-(depth+(d.back?15:0))*(d.back?15:39));
++                }
++                unsigned ink=lut[surfaceInk[k]];
++                int value=(((ink>>16)&255)+2*((ink>>8)&255)+(ink&255))>>2;
++                int rough=std::clamp((value-21)*5,0,255);
++                unsigned grain=(unsigned(x+atmosphere::sx)*977u+seed) ^ (seed>>9);
++                int scale=(((rough*fade)>>8)*d.finish)>>8;
++                scale=scale*(201+int((grain>>6)&63))>>8;
++                if(!scale)continue;
++                unsigned p=atmosphere::options.heat && bent[k]?bent[k]:lut[visible[x]];
++                if(config.shadows() && contact::opacity[k]) {
++                    int shade=contact::opacity[k];
++                    p=contact::darken(p,shade);
++                    scale=scale*std::max(0,256-3*shade)>>8;
++                }
++                // Small emitters catch the brushed grain near the rear seam.
++                const int led=(fringe*std::min(222,scale*2))>>8;
++                auto brighten=[scale,led](int v,int spark,int strip){
++                    return v+(((255-v)*std::min(43008, spark*scale+strip*led))>>16);
++                };
++                row[x]=(brighten((p>>16)&255,c.r,pnl.r)<<16)|(brighten((p>>8)&255,c.g,pnl.g)<<8)
++                       |brighten(p&255,c.b,pnl.b);
++            }
++        }
++    }
++}
++} // reflection
+diff --git a/port/wall_reflection.h b/port/wall_reflection.h
+new file mode 100644
+index 0000000..837520a
+--- /dev/null
++++ b/port/wall_reflection.h
+@@ -0,0 +1,143 @@
++#pragma once
++// Included in scene_fx::reflection. A vertical face is a nine-pixel
++// brushed bevel. The normals follow the artwork, including mirrored tiles.
++namespace side {
++enum Shape { Straight, Cap, Foot, Fracture };
++struct Finish {int left,right; Shape shape=Straight;};
++Finish material(int id) {
++    switch(id) {
++        case 11: case 68: return {226,0};
++        case 10: case 75: return {0,226};
++        case 51: return {226,226};
++        case 14: case 607: return {204,0,Cap};
++        case 15: case 610: return {0,204,Cap};
++        case 50: return {204,204,Cap};
++        case 43: case 97: case 167: return {190,0,Foot};
++        case 44: case 98: case 162: return {0,190,Foot};
++        case 54: return {190,190,Foot};
++        case 33: case 35: case 13: return {136,0};
++        case 34: case 36: case 12: return {0,136};
++        case 55: case 90: return {164,0};
++        case 56: case 87: return {0,164};
++        case 78: case 81: case 74: return {85,0};
++        case 79: case 80: case 73: return {0,85};
++        case 49: return {128,0,Fracture};
++        case 70: return {0,128,Fracture};
++        case 2261: case 2256: return {137,0};
++        case 2257: case 2270: return {0,137};
++        default:return {};
++    }
++}
++struct Face {
++    int x,y,dir,finish;
++    Shape shape;
++    int left() const {return std::max(0,x-(dir>0?8:0));}
++    int right()const {return std::min(W,x+(dir>0?1:9));}
++};
++// Each visible side borders an empty cell. Even alternating pillars
++// fit within one face per interior grid boundary plus the two ends.
++Face faces[(W/30+3)*(H/15+1)];
++int count=0;
++void add(int x,int y,int dir,int finish,Shape shape) {
++    if(!finish || count==int(std::size(faces)))return;
++    Face f{x,y,dir,finish,shape};
++    if(f.left()<f.right() && y<H && y+15>0)faces[count++]=f;
++}
++void capture(image *screen) {
++    int kept=0;
++    // Defer until the occupancy grid and secret-wall masks are complete.
++    for(int i=0;i<count;++i) {
++        auto f=faces[i];
++        int tx=tile(f.x+atmosphere::sx,30),ty=tile(f.y+atmosphere::sy,15);
++        if(covered(tx,ty) || block(tx+f.dir,ty))continue;
++        faces[kept++]=f;
++        for(int y=std::max(0,f.y);y<std::min(H,f.y+15);++y)
++            memcpy(surfaceInk+y*W+f.left(),screen->scan_line(y)+f.left(),f.right()-f.left());
++    }
++    count=kept;
++}
++
++// Project the emitter onto the facing side. The tight image of the light
++// sits inside a softer reflection that spreads along the brushed metal.
++bool profile(const Face &f,RGB *line,const Lamp &s,bool panel) {
++    const int air=f.x+f.dir;
++    const float sx=std::clamp(float(air),s.x,s.x+s.width);
++    const float gap=(sx-air)*f.dir;
++    const float reach=panel?32.f:s.beam?60.f:s.r*1.26f;
++    if(gap<0 || gap>=reach)return false;
++    const float radius=panel?10.f:s.beam?19.f:s.width>0?34.f:std::min(40.f,s.r*.48f);
++    const float top=s.y-f.y,bottom=top+s.span;
++    if(top>=15+radius || bottom<=-radius || radius<=0)return false;
++    const int at=std::clamp(int(std::floor(top)),0,14);
++    const int dest=int(std::floor(std::clamp(float(f.y+at),s.y,s.y+s.span)));
++    const float pass=transmission(air,f.y+at,int(std::floor(sx)),dest,true);
++    const float power=s.strength*pass*(1-atmosphere::square(gap/reach));
++    if(power<.015f)return false;
++    const float gain=power*(panel?104.f:s.beam?326.f:s.width>0?142.f:176.f)/255.f;
++    const float r=((s.rgb>>16)&255)*gain,g=((s.rgb>>8)&255)*gain,b=(s.rgb&255)*gain;
++    const float inv=1.f/radius;
++    for(int j=0;j<15;++j) {
++        float y=j+.5f;
++        float d=std::max({top-y,0.f,y-bottom})*inv;
++        if(d>=1)continue;
++        float q=1-d*d,q2=q*q,q4=q2*q2;
++        float v=q2*(.35f+.65f*q4*q4);
++        if(s.span>0)v*=.61f+.39f*clamp01(1-std::abs(y-top)*inv);
++        if(s.width>0)v*=.88f+.12f*std::sin((f.y+j+atmosphere::sy)*.26f+atmosphere::clock*.39f);
++        auto &p=line[j];
++        p.r=std::max(p.r,int(r*v));p.g=std::max(p.g,int(g*v));p.b=std::max(p.b,int(b*v));
++    }
++    return true;
++}
++
++void upload(void *dst,int pitch) {
++    // Separate budget so a crowded vertical shaft cannot starve floors.
++    int budget=320;
++    for(int i=0;i<count && budget;++i) {
++        const Face &f=faces[i];
++        RGB line[15]{};
++        int before=budget;
++        for(int n=0;n<nl && budget;++n)if(profile(f,line,sources[n],false))--budget;
++        for(int n=0;n<indicators && budget;++n)if(profile(f,line,panels[n],true))--budget;
++        if(before==budget)continue;
++        const int x0=std::max(f.left(),gpu_light::x0),x1=std::min(f.right(),gpu_light::x1);
++        const int y0=std::max(f.y,gpu_light::y0),y1=std::min(f.y+15,gpu_light::y1);
++        for(int y=y0;y<y1;++y) {
++            const int j=y-f.y;
++            const auto &s=line[j];
++            if(!(s.r|s.g|s.b))continue;
++            auto *row=reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(dst)+y*pitch);
++            const auto *visible=presentation_screen->scan_line(y);
++            for(int x=x0;x<x1;++x) {
++                int u=(f.x-x)*f.dir,k=y*W+x;
++                // The top diagonal belongs to the deck. Keep the lower
++                // return on its painted strip, clear of the recess.
++                if((f.shape==Cap && u>=j) || (f.shape==Foot && u<j-6))continue;
++                if(!surfaceInk[k] || visible[x]!=gpu_light::base[k])continue;
++                if(config.shadows() && !contact::receiver(k))continue;
++                unsigned raw=lut[surfaceInk[k]];
++                int luma=(((raw>>16)&255)+2*((raw>>8)&255)+(raw&255))>>2;
++                int metal=std::clamp((luma-23)*5,0,255);
++                if(!metal)continue;
++                // Coarse vertical brush marks plus a fine grain fixed in world space.
++                unsigned seed=unsigned(x+atmosphere::sx)*2654435761u;
++                unsigned grain=(seed+unsigned(y+atmosphere::sy)*977u)^(seed>>9);
++                if(f.shape==Fracture && (j>10 || (grain&7)<3))continue;
++                constexpr int roll[]={103,189,240,248,233,205,179,154,107};
++                int scale=((metal*f.finish)>>8)*roll[u]>>8;
++                scale=scale*(177+int(seed>>27)+int((grain>>6)&47))>>8;
++                unsigned p=atmosphere::options.heat && bent[k]?bent[k]:lut[visible[x]];
++                if(config.shadows() && contact::opacity[k]) {
++                    int shade=contact::opacity[k];
++                    p=contact::darken(p,shade);
++                    scale=scale*std::max(0,256-3*shade)>>8;
++                }
++                auto lift=[scale](int v,int light){
++                    return v+(((255-v)*std::min(40960,light*scale))>>16);
++                };
++                row[x]=(lift((p>>16)&255,s.r)<<16)|(lift((p>>8)&255,s.g)<<8)|lift(p&255,s.b);
++            }
++        }
++    }
++}
++} // side

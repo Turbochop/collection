@@ -19,6 +19,7 @@ folder. The patches are changes to those projects and are under the same licence
 | Hexen, Deathkings, Heretic | dsda-doom 0.25.6 | github.com/kraflab/dsda-doom | GPL 2 |
 | Duke Nukem 3D | EDuke32 | voidpoint.io/terminx/eduke32 | GPL 2, and the Build engine's licence (BUILDLIC.TXT, Ken Silverman: free copies only) |
 | Tomb Raider | OpenLara | github.com/XProger/OpenLara | BSD 2-Clause |
+| Abuse | Abuse 1.0.9 | github.com/metinc/abuse | Mixed per upstream COPYING, including GPL 2 or later, WTFPL and public domain code. toml11 under MIT. |
 | Cave Story | NXEngine-evo | github.com/nxengine/nxengine-evo | GPL 3 |
 | GLExcess | GLExcess 1.0, with freeglut 2.8.1's shapes | glexcess.com | GPL 2; freeglut: X11 licence |
 | Voodoo Lights | Sérgio Duarte's screensaver of 1997, its sources as released | discmaster.textfiles.com (the CD "The Best of Down Under Games") | as stated there |
@@ -47,7 +48,7 @@ GitHub when a player installs the game.
 | 7-Zip's 7zr (7z archives) | LGPL 2.1 |
 | stb_image, stb_image_write, stb_truetype | MIT or public domain |
 | DejaVu fonts | Bitstream Vera licence, public domain changes |
-| libogg, libvorbis (cdrip, a CD image's music as Ogg) | BSD 3-Clause |
+| libogg, libvorbis (Abuse music cache and cdrip, a CD image's music as Ogg) | BSD 3-Clause |
 | Mozilla's CA certificate list, as the curl project extracts it (`pinedra/cacert.pem`) | MPL 2.0 |
 
 ## The runtime dev bundle (`runtime.lock`)

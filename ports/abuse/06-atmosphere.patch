@@ -1,0 +1,2394 @@
+diff --git a/port/atmosphere.h b/port/atmosphere.h
+new file mode 100644
+index 0000000..ad23ac2
+--- /dev/null
++++ b/port/atmosphere.h
+@@ -0,0 +1,55 @@
++#pragma once
++#include <algorithm>
++#include <cstdint>
++#include <cmath>
++#include "gpu_light.h"
++
++namespace atmosphere {
++struct Options {
++    bool lights, surfaces, particles, haze, translucent, persistence, heat=false, shafts=false, spatter=false;
++    bool any() const {return lights || surfaces || particles || haze || translucent || persistence || heat || spatter;}
++};
++inline Options options{true,true,true,true,true,true,true};
++inline bool cones(){return options.shafts && options.lights;}
++inline bool active=false;
++inline int sx=0,sy=0;
++inline float clock=0;
++inline uint32_t tick=0;
++inline int count=0, sparks=0, wisps=0, fields=0, panels=0, lamps=0, trails=0;
++void init();
++void close();
++void paint(float scaleX,float scaleY);
++void clear();
++void start(int cameraX,int cameraY,uint32_t game_tick,float fraction);
++// Run of foreground tile 113, specified in world tile coordinates.
++void column(int tx,int top,int end);
++void fixture(int tile,int tx,int ty,int x,int y,int clearance);
++void burst(int x,int y,float phase,bool big,bool cool,bool flame);
++void field(int x,int y,int h);
++// Horizontal picture bounds are half-open in world space.
++void pool(int left,int top,int right);
++void finish_pools();
++namespace shower {
++void clear();
++void begin();
++void pool(int l,int r,int top);
++bool emit(int x,int y,float phase,bool cool);
++void finish();
++}
++void arc(int x,int y,int height,int frame,float fraction);
++void track(uintptr_t key,int ax,int ay,int bx,int by,int r,int g,int b,float opacity,bool laser);
++void release();
++void reset_tracks();
++}
++class image;
++namespace heat {
++// Displacement multiplier in half steps, from 1x to 3x.
++inline int halfSteps=4;
++void reset();
++void capture(image *screen);
++void pool(int left,int right,int top);
++void burst(int x,int y,float phase,bool big,bool cool,bool flame);
++void seal(image *screen);
++bool ready();
++void upload(void *dst,int pitch);
++}
+diff --git a/port/atmosphere_draw.h b/port/atmosphere_draw.h
+new file mode 100644
+index 0000000..b358871
+--- /dev/null
++++ b/port/atmosphere_draw.h
+@@ -0,0 +1,490 @@
++#pragma once
++// Included in video.cpp, with the Pinedra renderer and its world clip in scope.
++// A single static atlas is shared by all five effects. No texture uploads in play.
++namespace atmosphere {
++namespace {
++enum Stamp { vapor, curtain, pool_light, shaft, strip, fleck, diagonal, reverse_diagonal,
++             column_body, column_top, column_bottom, lava_body, lava_left, lava_right,
++             lip_body, lip_left, lip_right };
++struct Pool {int left,top,right;};
++Pool pools[128];
++int npools=0;
++struct Quad {
++    float x,y,w,h;
++    uint8_t r,g,b,a;
++    Stamp shape;
++    uint8_t cropLeft=0,cropRight=0;
++    bool mote=false;
++};
++constexpr unsigned limit=3072;
++int burst_sparks=0,burst_wisps=0;
++Quad marks[limit];
++int column_marks=0;
++SDL_Texture *sheet=nullptr;
++bool unavailable=false,reported=false;
++uint32_t mix(uint32_t v) {
++    v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;
++    return v^(v>>16);
++}
++uint32_t seed(int x,int y) {return mix(uint32_t(x)*1664525u ^ uint32_t(y)*1013904223u);}
++float wrap(float f) {return f-std::floor(f);}
++float unit(float f) {return std::clamp(f,0.f,1.f);}
++float pulse(float t) {return .5f+.5f*std::sin(t*6.2831853f);}
++float square(float x) {return x*x;}
++float noise(int x,int y) {return (seed(x,y)&1023)/1023.f;}
++float clouds(float x,float y) {
++    int i=int(x),j=int(y); float u=x-i,v=y-j;
++    u=u*u*(3-2*u);v=v*v*(3-2*v);
++    return (1-v)*((1-u)*noise(i,j)+u*noise(i+1,j)) + v*((1-u)*noise(i,j+1)+u*noise(i+1,j+1));
++}
++void put(Stamp shape,float x,float y,float w,float h,unsigned color,float intensity=1.f) {
++    if(count>=int(limit) || intensity<.008f || x+w*.5f<0 || y+h*.5f<0 ||
++       x-w*.5f>=xres || y-h*.5f>=yres || w<=0 || h<=0)return;
++    bool alpha=shape<=curtain;
++    float c=alpha?1.f:unit(intensity);
++    marks[count++]={x-w*.5f,y-h*.5f,w,h,
++        uint8_t(((color>>16)&255)*c+.5f),uint8_t(((color>>8)&255)*c+.5f),
++        uint8_t((color&255)*c+.5f),uint8_t(alpha?255*unit(intensity)+.5f:255),shape};
++}
++void fail() {
++    if(!unavailable)fprintf(stderr,"Atmosphere unavailable: %s\n",SDL_GetError());
++    unavailable=true;
++}
++}
++namespace beams {
++void reset();
++void close();
++void add(int mark,int x,int y,int h,unsigned tint,float power,int tx,int ty);
++void prepare();
++void draw(float scaleX,float scaleY);
++}
++void close() {
++    beams::close();shower::clear();
++    if(sheet)SDL_DestroyTexture(sheet);
++    sheet=nullptr;unavailable=reported=false;
++    clear();reset_tracks();
++}
++void init() {
++    if(sheet || unavailable || !renderer || !SDL_GetCurrentVideoDriver() ||
++       strcmp(SDL_GetCurrentVideoDriver(),"pinedra"))return;
++    constexpr int width=256,height=128;
++    std::vector<uint32_t> pixels(width*height);
++    for(int s=0;s<8;++s) for(int j=0;j<64;++j) for(int i=0;i<64;++i) {
++        float u=(i+.5f)/64,v=(j+.5f)/64,x=u*2-1,y=v*2-1;
++        float d=x*x+y*y,f=0;
++        switch(s) {
++          case vapor:
++            f=unit(1-d)*unit(.16f+.65f*clouds(6*u,5*v)+.33f*clouds(13*u,11*v)+.18f*clouds(29*u,21*v));break;
++          case curtain:
++            f=square(unit(1-std::abs(x)))*unit(18*v)*unit(18*(1-v))*
++              (.5f+.26f*pulse(v*9+x*.32f)+.24f*pulse(x*4));break;
++          case pool_light:
++            f=square(unit(1-d))/(1+3*d);break;
++          case shaft: {
++            float a=x/(.22f+.75f*v);
++            f=unit((1-std::abs(a))*2.2f)*unit(v*22)*square(1-v)*
++                (.53f+.29f*pulse(2.1f*a)+.18f*pulse(5*a));break;
++          }
++          case strip: f=unit((1-std::abs(x))*9)*square(1-y*y);break;
++          case fleck: f=unit((1-d)*1.65f);break;
++          default: f=unit(1-std::abs(x+(s==diagonal?y:-y))*3)*unit((1-d)*1.6f);break;
++        }
++        // Leave each cell its own transparent/black gutter. The hardware
++        // bilinear filter must never sample white RGB from an alpha neighbour.
++        if(i<3 || j<3 || i>=61 || j>=61)f=0;
++        unsigned n=unsigned(unit(f)*255+.5f);
++        pixels[((s/4)*64+j)*width+(s%4)*64+i]=s<=curtain?((n<<24)|0xffffffu):(0xff000000u|n*0x10101u);
++    }
++    sheet=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STATIC,width,height);
++    if(!sheet || SDL_UpdateTexture(sheet,nullptr,pixels.data(),width*4)<0 ||
++        SDL_SetTextureScaleMode(sheet,SDL_ScaleModeLinear)<0)fail();
++}
++void paint(float scaleX,float scaleY) {
++    if(!count || !sheet || unavailable)return;
++    beams::prepare();
++    // Draw the alpha-blended shapes together, then the light-emitting shapes.
++    for(int pass=0;pass<2;pass++) {
++        if(pass)beams::draw(scaleX,scaleY);
++        if(SDL_SetTextureBlendMode(sheet,pass?gpu_light::screen_mode():SDL_BLENDMODE_BLEND)<0){fail();return;}
++        for(int i=0;i<count;++i) {
++            const Quad &q=marks[i];
++            if(!q.a || int(q.shape>curtain)!=pass)continue;
++            // Stretch only the uniform middle of the halo along the tubes.
++            // The end caps use the two halves of that same atlas cell.
++            Stamp cell=q.shape>=lip_body?strip:q.shape>=column_body?pool_light:q.shape;
++            SDL_Rect src{int(cell%4)*64+2,int(cell/4)*64+2,60,60};
++            if(q.cropLeft || q.cropRight) {
++                src.x+=q.cropLeft;src.w-=q.cropLeft+q.cropRight;
++            }
++            if(q.shape==column_body){src.y+=29;src.h=2;}
++            if(q.shape==column_top)src.h=30;
++            if(q.shape==column_bottom){src.y+=30;src.h=30;}
++            if(q.shape==lava_body || q.shape==lip_body){src.x+=29;src.w=2;}
++            if(q.shape==lava_left)src.w=30;
++            if(q.shape==lava_right){src.x+=30;src.w=30;}
++            if(q.shape==lip_left)src.w=5;
++            if(q.shape==lip_right){src.x+=55;src.w=5;}
++            SDL_FRect dst{q.x*scaleX,q.y*scaleY,q.w*scaleX,q.h*scaleY};
++            if(SDL_SetTextureColorMod(sheet,q.r,q.g,q.b)<0 || SDL_SetTextureAlphaMod(sheet,q.a)<0 ||
++               (q.shape==pool_light ? scene_fx::copy(sheet,&src,dst,q.x+q.w*.5f,q.y+q.h*.5f,
++                    scaleX,scaleY,q.r,q.g,q.b):SDL_RenderCopyF(renderer,sheet,&src,&dst))<0){fail();return;}
++        }
++    }
++    if(!reported){puts("Pinedra atmosphere active");reported=true;}
++}
++void clear() {
++    beams::reset();
++    npools=column_marks=burst_sparks=burst_wisps=0;
++    count=sparks=wisps=fields=panels=lamps=trails=0;
++    active=false;
++}
++void start(int cameraX,int cameraY,uint32_t game_tick,float fraction) {
++    active=(options.any() || scene_fx::config.any()) && gpu_light::available() && !unavailable;
++    if(!active)return;
++    if(!sheet)init();
++    if(unavailable){active=false;return;}
++    sx=cameraX;sy=cameraY;
++    tick=game_tick;
++    clock=(game_tick&4095u)+fraction;
++    if(options.spatter)shower::begin();
++}
++
++// The three amber tubes repeat vertically through the entire bank. Use the
++// real ends, even offscreen. No per-tile oscillators, joins or point-light quota.
++void column(int tx,int top,int end) {
++    if(!active || end<=top)return;
++    const float x=tx*30-sx, y=top*15-sy, height=(end-top)*15;
++    const float mid=y+height*.5f;
++    const float hum=.95f+.05f*pulse(clock/32+float(seed(tx,top)&255)/256.f);
++    int before=count;
++    if(options.lights) {
++        const float c=x+15;
++        const unsigned amber=0xffa448;
++        // One continuous light per exposed run. Crop the wide halo in atlas
++        // space at neighbouring covers so its centre stays on the tubes.
++        const bool lower=scene_fx::covered(tx,end);
++        scene_fx::lamp(c,y,84,amber,1.1f*hum,lower?height-.5f:height);
++        auto sides=[&](int row) {
++            return int(scene_fx::covered(tx-1,row)) + 2*int(scene_fx::covered(tx+1,row));
++        };
++        auto halo=[&](Stamp shape,float cy,float h,int mask) {
++            int n=count;
++            put(shape,c,cy,64,h,amber,.32f*hum);
++            if(!mask || n==count)return;
++            auto &q=marks[n];
++            if(mask&1){q.x+=17;q.w-=17;q.cropLeft=16;}
++            if(mask&2){q.w-=17;q.cropRight=16;}
++        };
++        for(int row=top;row<end;) {
++            int a=row,mask=sides(row);
++            do {++row;} while(row<end && sides(row)==mask);
++            halo(column_body,(a+row)*7.5f-sy,(row-a)*15.f,mask);
++        }
++        if(!scene_fx::covered(tx,top-1))halo(column_top,y-7.5f,15,sides(top-1));
++        if(!lower)halo(column_bottom,y+height+7.5f,15,sides(end));
++    }
++    if(options.surfaces) {
++        // Pixel centres of the three bright stripes in techno2.spe.
++        for(float u:{6.5f,14.5f,23.5f})
++            put(column_body,x+u,mid,12,height,0xffbd55,.58f*hum);
++    }
++    column_marks+=count-before;
++}
++
++// Anchors are in the supplied game's 30x15 tile coordinates. Their phases
++// depend on the tile's world position so scrolling never restarts an animation.
++void fixture(int tile,int tx,int ty,int x,int y,int clearance) {
++    if(!active || (!scene_fx::active && count-column_marks>=58))return;
++    bool ceiling=tile==67 && (tx+3*ty)%6==1 && clearance>=30;
++    bool tube=tile==161 || tile==410 || tile==116 || tile==390 || tile==154;
++    bool amber=tile==112 || tile==115 || tile==144;
++    bool vent=tile==300 || tile==398 || tile==135;
++    bool panel=tile==355 || tile==235 || tile==414 || tile==145 || tile==373 || tile==209;
++    bool alien=tile==731 || tile==733;
++    if(!ceiling && !tube && !amber && !vent && !panel && !alien)return;
++    if(x+15 < -83 || x+15 > xres+83 || y>yres+83 ||
++       y+(ceiling || tile==161 || tile==410?clearance+82:90)<0)return;
++    auto key=seed(tx,ty);
++    float phase=(key&255)*(1.f/256);
++    float hum=.88f+.12f*pulse(clock/32+phase);
++    const bool motion=scene_fx::active && scene_fx::config.environment;
++    if(motion && alien)hum=.65f+.35f*pulse(clock/32-tx*.065f-ty*.035f);
++    if(motion && (ceiling || tube) && (key&7)==2) {
++        float t=wrap(clock/128+phase)*128;
++        hum*=1-.69f*unit(1-std::abs(t-1.8f)/1.3f)-.4f*unit(1-std::abs(t-5));
++    }
++    if((ceiling || tube || amber || alien) && (scene_fx::active || lamps<9)) {
++        bool down=ceiling || tile==161 || tile==410;
++        bool cool=!amber && tile!=116 && !alien;
++        float X=x+15,Y=y+(ceiling?13:down?14:tile==144?9:7.5f);
++        unsigned tint=alien?0xed2416:cool?0x7bc9ff:0xffa448;
++        if(options.surfaces) {
++            put(strip,X,Y,ceiling?13:tile==144?27:12,2.6f,
++                cool?0xc4eeff:alien?0xce1a08:0xffb24e,hum*(ceiling?.89f:.41f));
++            ++panels;
++        }
++        if(options.lights) {
++            scene_fx::lamp(X,Y,down?70:63,tint,(alien?.53f:down?.64f:.6f)*hum,
++                           down?std::min(94,clearance)*.68f:0);
++            put(pool_light,X,Y,52,30,tint,.38f*hum);
++            if(down && clearance>=18) {
++                float h=std::min(94,clearance);
++                int mark=count;
++                put(shaft,X,Y+h*.5f,67,h,tint,.38f*hum);
++                put(pool_light,X,Y+h-2,59,10,tint,.13f*hum);
++                if(cones() && count>mark && marks[mark].shape==shaft)
++                    beams::add(mark,int(X),int(Y),int(h),tint,hum,tx,ty);
++            }
++        }
++        if(down && clearance>=25) {
++            float h=std::min(94,clearance);
++            if(options.particles && (scene_fx::active || sparks<20))for(int i=0;i<4;i++) {
++                float p=wrap(clock/(i%2?64:128)+phase+i*.246f);
++                float a=wrap(phase*5+i*.635f)-.5f;
++                float xx=X+a*(10+p*37)+3*std::sin(6.2831853f*(p+phase));
++                float yy=Y+3+p*(h-7);
++                auto drift=scene_fx::dust(tx,ty,i,p,xx,yy);
++                int slot=count;
++                put(fleck,xx+drift.x,yy-drift.lift,1.8f,1.7f,0xc1e9ff,.74f*4*p*(1-p)*(motion?hum:1));
++                if(slot<count)marks[slot].mote=true;
++                ++sparks;
++            }
++            if(options.haze && (scene_fx::active || wisps<6)) {
++                float drift=pulse(clock/128+phase);
++                put(vapor,X-12+24*drift,Y+h*.72f+4*pulse(clock/64+phase),84,28,0x8fbde7,.13f);
++                ++wisps;
++            }
++        }
++        ++lamps;
++    }
++    if(panel && options.surfaces && (scene_fx::active || panels<20)) {
++        float p=wrap(clock/32+phase);
++        bool green=tile==235 || tile==373 || tile==414;
++        float X=x+(tile==355?13.f:tile==209?7.f:15.f),Y=y+(tile==235?13:tile==355?8:9);
++        unsigned tint=green?0x72f249:tile==355?0x4fd7fd:0xff6630;
++        scene_fx::panel_light(X,Y,tint,hum*(.74f+.26f*pulse(p)));
++        put(pool_light,X,Y,green?17:24,10,tint,.23f*hum);
++        if(tile==355 || (motion && green)) {
++            for(int i=0;i<3;i++)
++                put(strip,green?X-4+i*4:X,green?Y:Y-3+i*3,green?2.5f:4,1.8f,tint,.21f+.72f*pulse(p-i*(motion?.31f:.23f)));
++        } else {
++            put(strip,X-4+8*p,Y,3,1.9f,tint,.82f*4*p*(1-p));
++        }
++        ++panels;
++    }
++    if(vent && options.haze && (scene_fx::active || wisps<6) && (tile!=300 || (key&3)==0)) {
++        for(int i=0;i<2;++i) {
++            float p=wrap(clock/64+phase+.5f*i);
++            float plume=motion?pulse(clock/64+phase*2):.5f;
++            put(vapor,x+15+14*p,y+10-(18+14*plume)*p,24+48*p,12+18*p,0xa6c0d2,
++                (.12f+.24f*plume)*4*p*(1-p));
++        }
++        ++wisps;
++    }
++}
++// Collect visible pieces before drawing. A mirrored end can overlap almost
++// an entire tile. Merge once in world space, independent of object order.
++void pool(int left,int top,int right) {
++    if(!active || right<=left || right<sx-96 || left>sx+xres+96 ||
++       top<sy-90 || top>sy+yres+90 || npools==int(std::size(pools)))return;
++    pools[npools++]={left,top,right};
++}
++namespace {
++void draw_pool(const Pool &p) {
++    // The 38-pixel artwork represents a 30-pixel surface with a sloped
++    // 8-pixel overhang. Keep the bright core inside the exposed span.
++    int inset=std::min(8,(p.right-p.left-1)/2);
++    int l=p.left+inset, r=p.right-inset;
++    heat::pool(l,r,p.top);
++    if(scene_fx::config.reactions())scene_fx::impact_pool(l,r,p.top+4);
++    if(options.spatter)shower::pool(l,r,p.top);
++    float L=l-sx,R=r-sx,Y=p.top-sy+5.5f;
++    float t=clock/32+float(seed(0,p.top)&255)/256.f;
++    float hum=pulse(t);
++    if(options.lights) {
++        float power=.40f+.12f*hum;
++        scene_fx::hot(L,p.top-sy,R,.76f+.16f*hum);
++        float a=scene_fx::lava_spill(l,p.top-1,-1);
++        float b=scene_fx::lava_spill(r,p.top-1,1);
++        // Fixed end caps, even when the beginning of a long pool leaves
++        // the active object list. The middle stretches only uniform texels.
++        put(lava_left,L-a*.5f,Y,a,46,0xff5413,power);
++        put(lava_body,(L+R)*.5f,Y,R-L,46,0xff5413,power);
++        put(lava_right,R+b*.5f,Y,b,46,0xff5413,power);
++        ++lamps;
++    }
++    if(options.surfaces) {
++        float power=.38f+.18f*pulse(t+.3f);
++        put(lip_left,L-2,Y,4,4,0xff8425,power);
++        put(lip_body,(L+R)*.5f,Y,R-L,4,0xff8425,power);
++        put(lip_right,R+2,Y,4,4,0xff8425,power);
++    }
++    // Anchor the rising air and sparks to a world grid, not to the first
++    // visible object. Scrolling cannot change their positions or phases.
++    if(!options.particles && !options.haze)return;
++    const int start=std::max(p.left,sx-48),end=std::min(p.right,sx+xres+48);
++    for(int j=int(std::floor(start/30.f))*30;j<end;j+=30) {
++        int x=j+15;
++        if(options.haze && x>=p.left+4 && x<p.right-4) {
++            float h=clock/32+(seed(x,p.top)&255)/256.f;
++            put(vapor,x-sx+8*pulse(h*.5f)-4,Y-13-5*pulse(h),53,25,0xd57950,.14f);
++            ++wisps;
++            if(scene_fx::active && scene_fx::config.environment) {
++                for(int i=0;i<3;++i) {
++                    float q=wrap(2*h+i*.33f);
++                    float dx=7*(i-1)+2.5f*std::sin(7*q+i*4);
++                    put(vapor,x-sx+dx,Y-2-q*21,6+q*5,12+q*5,0xffb067,.54f*q*(1-q));
++                }
++            }
++        }
++        if(!options.particles)continue;
++        for(int k=j+5;k<j+30;k+=10) {
++            if(k<p.left+4 || k>=p.right-4)continue;
++            unsigned key=seed(k,p.top);
++            float phase=(key&255)/256.f;
++            float q=wrap(clock/32+phase);
++            float dx=(pulse(q+phase)-.5f)*(2+6*q);
++            put(fleck,k-sx+dx,Y-(19+((key>>8)&15))*q,2,2,0xff9741,1-q*q);
++            ++sparks;
++        }
++    }
++}
++}
++void finish_pools() {
++    if(!active || !npools)return;
++    std::sort(pools,pools+npools,[](const Pool &a,const Pool &b){
++        return a.top==b.top ? a.left<b.left : a.top<b.top;
++    });
++    Pool p=pools[0];
++    for(int i=1;i<npools;++i) {
++        const Pool &next=pools[i];
++        if(next.top==p.top && next.left<=p.right)p.right=std::max(p.right,next.right);
++        else {draw_pool(p);p=next;}
++    }
++    draw_pool(p);
++    npools=0;
++}
++void field(int x,int y,int h) {
++    if(!active || h<1 || fields>=5)return;
++    float X=x-sx+.5f,Y=y-sy;
++    if(X<-28 || X>xres+28 || Y+h<0 || Y>yres)return;
++    if(options.translucent) {
++        put(curtain,X,Y+h*.5f,21,h,0x80b3ff,.54f+.1f*pulse(clock/16));
++        float scan=wrap(clock/32);
++        put(strip,X,Y+scan*h,14,4,0xaac6ff,.7f*4*scan*(1-scan));
++        ++fields;
++    }
++    if(options.lights) {
++        scene_fx::lamp(X,Y,55,0x67baff,.74f,h);
++        put(pool_light,X,Y+1,42,24,0x568cff,.65f);
++        put(pool_light,X,Y+h-1,42,24,0x568cff,.65f);
++    }
++}
++void arc(int x,int y,int height,int frame,float fraction) {
++    if(!active || !options.lights)return;
++    // LIGHTIN has two short charging poses, a wide strike, two filaments
++    // and four spark poses. Keep the flash locked to the actual strike.
++    // Decay within each tick, with no interpolation into the flash early.
++    constexpr float power[]={.12f,.34f,1.f,.78f,.62f,.42f,.30f,.20f,.11f,0.f};
++    if(frame<0 || frame>=9)return;
++    const float end=frame==1?.46f:power[frame+1];
++    const float q=power[frame]+(end-power[frame])*unit(fraction);
++    if(q<=0)return;
++
++    // All nine poses share the bottom 19 rows (pad and transparent inset).
++    // In the short poses the sprite centre is INSIDE the solid floor.
++    // Start above the pad, and extend the source up the visible discharge.
++    constexpr int pad=19;
++    float X=x-sx+.5f, base=y-sy-pad+.5f;
++    float length=float(std::max(0,height-pad));
++    float top=base-length*.93f;
++    scene_fx::lamp(X,top,72,0x83bcff,1.36f*q,base-top);
++    // Feather the halo toward the floor before the tile clip. Keep a small
++    // pool on the emitter even when the tall part pulls away from the base.
++    put(pool_light,X,base-7-length*.5f,62+42*q,28+length,0x6d9eff,.80f*q);
++    put(pool_light,X,base-2,48+26*q,19,0x91caff,.64f*q);
++}
++void burst(int x,int y,float phase,bool big,bool cool,bool flame) {
++    if(!active || phase>=1)return;
++    heat::burst(x,y,phase,big,cool,flame);
++    float X=x-sx+.5f,Y=y-sy+.5f;
++    if(X<-45 || Y<-45 || X>xres+45 || Y>yres+45)return;
++    unsigned k=seed(x,y);
++    if(!scene_fx::active) {burst_wisps=wisps;burst_sparks=sparks;}
++    if(options.translucent && !scene_fx::config.smoke && big && burst_wisps<15) {
++        float p=phase;
++        // Two rolling, translucent lobes behind the diminishing flash.
++        for(int i=0;i<2;i++) {
++            float dx=(i?1.f:-1.f)*(4+p*(9+(k&3)));
++            put(vapor,X+dx,Y-(13+23*p)+i*5,25+34*p,20+30*p,cool?0x819cc1:0x82746c,
++                unit(4*p*(1-p))*(i?.27f:.35f));
++        }
++        ++wisps;++burst_wisps;
++    }
++    if(options.spatter && big && shower::emit(x,y,phase,cool))return;
++    if(!options.particles || burst_sparks>=100)return;
++    int n=big?9:flame?3:4;
++    for(int i=0;i<n && burst_sparks<100;++i) {
++        k=mix(k+0x9e3779b9u);
++        float p=phase*(1+(k&3)*.13f);
++        if(p>=1)continue;
++        float dx=(((k>>8)&255)-127.5f)*(.36f);
++        float height=17+((k>>16)&31);
++        float scale=big?1.f:.63f;
++        // A quick outward impulse clears the bright sprite. Drag slows the
++        // fragments while gravity curves the end of each trajectory down.
++        float travel=p*(2.f-p);
++        float xx=X+dx*travel*scale,yy=Y+(36*p*p-height*travel)*scale;
++        bool streak=p<.48f && std::abs(dx)>16;
++        float f=streak?5.2f:2.2f;
++        Stamp shape=streak?((dx*(72*p-2*height*(1-p))<0)?diagonal:reverse_diagonal):fleck;
++        put(shape,xx,yy,f,f,cool?0x8cdeff:(k&4)?0xffc955:0xff6922,unit((1-p)*1.55f));
++        ++sparks;++burst_sparks;
++    }
++}
++
++// Live tracks and fading tracks only contain copied values. Never read a dead
++// projectile. Its numeric identity is used only to match adjacent frames.
++namespace {
++struct Segment {
++    uintptr_t key;
++    int ax,ay,bx,by,r,g,b;
++    float amount;
++    bool laser,seen;
++    uint32_t end_tick;
++    float end_fraction;
++};
++Segment tracks[32]{};
++}
++void reset_tracks() {for(auto &s:tracks)s={};}
++void track(uintptr_t key,int ax,int ay,int bx,int by,int r,int g,int b,float amount,bool laser) {
++    if(!active || !options.persistence || !key || amount<=0 || (ax==bx && ay==by))return;
++    Segment *slot=nullptr;
++    for(auto &s:tracks) {
++        if(s.key==key && s.ax==ax && s.ay==ay && s.laser==laser &&
++           (s.seen || tick-s.end_tick<=1u)) {slot=&s;break;}
++        if(!slot && !s.key)slot=&s;
++    }
++    if(slot)*slot={key,ax,ay,bx,by,r,g,b,amount,laser,true,tick,gpu_light::fraction};
++}
++void release() {
++    trails=0;
++    if(!active || !options.persistence || !gpu_light::beams){reset_tracks();return;}
++    for(auto &s:tracks) {
++        if(!s.key)continue;
++        if(s.seen){s.seen=false;continue;}
++        // Three physics ticks at 65 ms each. The muzzle end fades first.
++        float age=std::max(0.f,float(uint16_t(tick-s.end_tick))+gpu_light::fraction-s.end_fraction);
++        if(age>=3){s={};continue;}
++        float dx=float(s.ax-s.bx),dy=float(s.ay-s.by);
++        int n=std::clamp(int(std::sqrt(dx*dx+dy*dy)/7.f),1,24);
++        for(int i=0;i<n;++i) {
++            float p=(i+.25f)/n;
++            float q=unit(1-age/(3.f-1.35f*p));
++            float power=q*q*(3-2*q)*s.amount*(1-.4f*p);
++            gpu_light::glow(s.bx-sx+dx*p,s.by-sy+dy*p,s.laser?11:15,s.r,s.g,s.b,power);
++        }
++        ++trails;
++    }
++}
++} // atmosphere
+diff --git a/port/heat_draw.h b/port/heat_draw.h
+new file mode 100644
+index 0000000..750b347
+--- /dev/null
++++ b/port/heat_draw.h
+@@ -0,0 +1,386 @@
++#pragma once
++#if defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
++// Included by video.cpp. Bend the lit world in the existing texture upload.
++// Never read the write-only lock, mutate game pixels or feed a frame back.
++namespace heat {
++namespace {
++constexpr int W=384,H=240;
++struct Bend { int8_t x,y; };  // signed fractions of one texel, denominator 128
++struct Row { int lo=W,hi=0; };
++struct Ember {
++    int x,y;
++    uint32_t tick;
++    float fraction,phase;
++    bool live;
++};
++Ember embers[16];
++uint8_t scenery[H][W];
++Bend field[H][W];
++Row rows[H],samples[H];
++// One bit per 16-pixel group. Separate heat rings need not scan the
++// untouched area between them. The wider mask for taps stays intact.
++uint32_t live[H];
++static_assert(W<=32*16);
++int left,top,right,bottom,first=H,last=0,work;
++bool captured=false,sealed=false;
++int wave[256];
++int phase1,phase2;
++int gainSteps=2,reach=1;
++
++// Clip work before touching the field. Multiple sources use the strongest
++// displacement at a pixel, so clusters don't pull the image apart.
++bool span(int &a,int &b,int y) {
++    a=std::max(a,left+reach);b=std::min(b,right-reach);
++    if(a>=b || y<top+reach || y>=bottom-reach)return false;
++    first=std::min(y,first);last=std::max(y+1,last);
++    unsigned lo=a>>4,hi=(b-1)>>4;
++    live[y]|=(~0u<<lo)&(~0u>>(31-hi));
++    auto &r=rows[y];
++    r.lo=std::min(r.lo,a);r.hi=std::max(r.hi,b);
++    return true;
++}
++void put(Bend &s,int dx,int dy) {
++    if(std::abs(dx)+std::abs(dy)>std::abs(s.x)+std::abs(s.y))
++        s={int8_t(dx),int8_t(dy)};
++}
++#if defined(__ARM_NEON)
++// Repeat one period in memory order for each travelling wave. Eight
++// neighbouring columns can then share two contiguous loads.
++int16_t slow[256+7],fast[256+7];
++static_assert(sizeof(Bend)==2);
++
++// Integer products, shifted just as in the scalar path. Both the ripple
++// and the circular front use a fixed-point reciprocal with 24 fraction bits.
++inline uint16x8_t scale8(uint16x8_t n,uint32_t factor) {
++    auto lo=vmulq_n_u32(vmovl_u16(vget_low_u16(n)),factor);
++    auto hi=vmulq_n_u32(vmovl_u16(vget_high_u16(n)),factor);
++    return vshrq_n_u16(vcombine_u16(vshrn_n_u32(lo,16),vshrn_n_u32(hi,16)),8);
++}
++inline int8x8_t signed8(uint16x8_t n,int16x8_t source) {
++    auto val=vreinterpret_s8_u8(vmovn_u16(n));
++    return vbsl_s8(vmovn_u16(vcltq_s16(source,vdupq_n_s16(0))),vneg_s8(val),val);
++}
++inline void put8(Bend *p,int8x8_t dx,int8x8_t dy) {
++    auto ptr=reinterpret_cast<int8_t*>(p);
++    auto old=vld2_s8(ptr);
++    auto magnitude=[](int8x8_t x,int8x8_t y) {
++        return vreinterpret_u8_s8(vadd_s8(vabs_s8(x),vabs_s8(y)));
++    };
++    auto take=vcgt_u8(magnitude(dx,dy),magnitude(old.val[0],old.val[1]));
++    old.val[0]=vbsl_s8(take,dx,old.val[0]);
++    old.val[1]=vbsl_s8(take,dy,old.val[1]);
++    vst2_s8(ptr,old);
++}
++#endif
++void rise(int l,int r,int base,int height,int strength) {
++    const int sx=atmosphere::sx,sy=atmosphere::sy;
++    if(strength<6 || r<=sx || l>=sx+W || base<=sy || base-height>=sy+H)return;
++    // Accept complete plumes so a busy scene cannot cut one in half.
++    int cost=std::min(W,r-l)*height;
++    if(work<cost)return;
++    work-=cost;
++    const int edge=std::min(10,(r-l+1)/2);
++    const int scale=(65535+edge)/edge;
++    for(int h=1;h<=height;++h) {
++        int y=base-sy-h,a=l-sx,b=r-sx;
++        if(!span(a,b,y))continue;
++        // A broad, rising wave and a faster broken ripple. Continuous world
++        // phases across adjacent lava sprites, independent of the camera.
++        int p=phase1-12*h+3*(a+sx),q=phase2-21*h-5*(a+sx);
++        int amp=strength*(height-h)/height;
++        int x=a;
++#if defined(__ARM_NEON)
++        // Exact truncation of n / 381 for 0 <= n <= 381 * 120.
++        // 44035 = ceil(2^24 / 381). The largest reciprocal error is
++        // 45720 * 119 < 2^24, too small to change an integer result.
++        const int edgeL=l-sx+edge,edgeR=r-sx-edge;
++        for(;x+8<=b;x+=8,p+=24,q-=40) {
++            int16x8_t gains=vdupq_n_s16(amp);
++            if(x<edgeL || x+8>edgeR) {
++                int16_t g[8];
++                for(int i=0;i<8;++i) {
++                    int taper=std::min(x+i+sx-l,r-1-x-i-sx);
++                    g[i]=taper<edge?(amp*taper*scale)>>16:amp;
++                }
++                gains=vld1q_s16(g);
++            }
++            auto w=vaddq_s16(vld1q_s16(slow+((p*171u)&255)),vld1q_s16(fast+((q*51u)&255)));
++            auto n=vmulq_u16(vreinterpretq_u16_s16(vabsq_s16(w)),vreinterpretq_u16_s16(gains));
++            put8(field[y]+x,signed8(scale8(n,44035),w),vdup_n_s8(0));
++        }
++#endif
++        for(;x<b;++x,p+=3,q-=5) {
++            int taper=std::min(x+sx-l,r-1-x-sx);
++            int gain=taper<edge?(amp*taper*scale)>>16:amp;
++            int dx=(2*wave[p&255]+wave[q&255])*gain/(3*127);
++            put(field[y][x],dx,0);
++        }
++    }
++}
++void ring(int x,int y,float phase) {
++    if(phase>=.62f)return;
++    float life=1-phase/.62f;
++    int r=int(60-46*life*life),outer=(r+7)*(r+7),inner=(r-7)*(r-7);
++    int power=int(88*life);
++    if(power<6 || work<96*r)return;
++    work-=96*r;
++    // The Cortex-A9 has no integer divide. Round the reciprocals up once.
++    // For these small operands n*divisor < 2^24, so truncation is exact.
++    constexpr int unit=1<<24;
++    const int invWidth=(unit-1)/(14*r)+1,invRadius=(unit-1)/r+1;
++    auto radial=[&](int n){return (n*invRadius+(n<0?unit-1:0))>>24;};
++    for(int j=std::max(top+1,y-r-6);j<=std::min(bottom-2,y+r+6);++j) {
++        int v=j-y;
++        // Only visit the two arcs that cross this row.
++        int hi=int(std::sqrt(float(outer-1-v*v)));
++        int lo=v*v>inner ? 0 : 1+int(std::sqrt(float(inner-v*v)));
++        auto arc=[&](int a,int b){
++            if(!span(a,b,j))return;
++            int i=a;
++#if defined(__ARM_NEON)
++            static constexpr int16_t offsets[]={0,1,2,3,4,5,6,7};
++            auto u=vaddq_s16(vdupq_n_s16(a-x),vld1q_s16(offsets));
++            for(;i+8<=b;i+=8,u=vaddq_s16(u,vdupq_n_s16(8))) {
++                auto d=vmlaq_s16(vdupq_n_s16(v*v),u,u);
++                auto depth=vminq_s16(vsubq_s16(d,vdupq_n_s16(inner)),vsubq_s16(vdupq_n_s16(outer),d));
++                auto f=scale8(vreinterpretq_u16_s16(depth),power*invWidth);
++                auto dx=scale8(vmulq_u16(vreinterpretq_u16_s16(vabsq_s16(u)),f),invRadius);
++                auto dy=scale8(vmulq_n_u16(f,std::abs(v)),invRadius);
++                put8(field[j]+i,signed8(dx,u),signed8(dy,vdupq_n_s16(v)));
++            }
++#endif
++            for(;i<b;++i) {
++                int u=i-x,d=u*u+v*v;
++                int f=(power*std::min(d-inner,outer-d)*invWidth)>>24;
++                put(field[j][i],radial(u*f),radial(v*f));
++            }
++        };
++        if(lo)arc(x-hi,x-lo+1);
++        arc(lo?x+lo:x-hi,x+hi+1);
++    }
++}
++}
++
++void reset() {
++    captured=sealed=false;
++    for(auto &e:embers)e={};
++}
++bool ready(){return sealed && atmosphere::active && atmosphere::options.heat;}
++
++void capture(image *screen) {
++    sealed=false;
++    captured=atmosphere::active && atmosphere::options.heat;
++    if(!captured)return;
++    ivec2 a,b;screen->GetClip(a,b);
++    left=a.x;top=a.y;right=b.x;bottom=b.y;
++    if(left<0 || top<0 || right>W || bottom>H || right-left<3 || bottom-top<3) {
++        captured=false;return;
++    }
++    for(int y=first;y<last;++y) {
++        auto &r=rows[y];
++        if(r.lo<r.hi)std::fill(field[y]+r.lo,field[y]+r.hi,Bend{});
++        r={};live[y]=0;
++    }
++    first=H;last=0;work=45000;
++    gainSteps=std::clamp(halfSteps,2,6);
++    reach=(gainSteps+1)/2;
++    if(!wave[64]) {
++        for(int i=0;i<256;++i)wave[i]=int(127*std::sin(i*6.28318530718/256));
++#if defined(__ARM_NEON)
++        // Multiplicative inverses modulo 256 for the two phases are
++        // 171 (step 3) and 51 (step -5). Include seven samples for wrap.
++        for(int i=0;i<263;++i){slow[i]=2*wave[(3*i)&255];fast[i]=wave[(-5*i)&255];}
++#endif
++    }
++    phase1=int(atmosphere::clock*19);
++    phase2=int(atmosphere::clock*27);
++    // Compare *before* indexed lighting changes the palette indices.
++    if(!scene_fx::rear::snapshot)for(int y=top;y<bottom;++y)
++        memcpy(scenery[y]+left,screen->scan_line(y)+left,right-left);
++}
++void pool(int l,int r,int y) {
++    if(!captured)return;
++    // A burst may spend the particle budget but should not turn off a pool.
++    work=std::max(work,W*43);
++    rise(l,r,y+4,43,120);
++}
++void burst(int x,int y,float phase,bool big,bool cool,bool flame) {
++    if(!captured || (!big && !flame))return;
++    int X=x-atmosphere::sx,Y=y-atmosphere::sy;
++    if(X<left-68 || X>=right+68 || Y<top-68 || Y>=bottom+76)return;
++    if(flame) {
++        rise(x-15,x+16,y-3,45,100-int(38*phase));
++        return;
++    }
++    ring(X,Y,phase);
++    if(cool)return;
++    Ember *slot=nullptr;
++    for(auto &e:embers) {
++        if(e.live && e.x==x && e.y==y){slot=&e;break;}
++        if(!e.live && !slot)slot=&e;
++    }
++    if(slot)*slot={x,y,atmosphere::tick,gpu_light::fraction,phase,true};
++}
++
++void seal(image *screen) {
++    if(!captured)return;
++    captured=false;
++    for(auto &e:embers)if(e.live) {
++        float age=std::max(0.f,float(uint16_t(atmosphere::tick-e.tick))+gpu_light::fraction-e.fraction);
++        if(age>=10){e.live=false;continue;}
++        float life=1-age*.1f;
++        rise(e.x-23,e.x+24,e.y+7-int(1.8f*age),49,int((108-29*e.phase)*life*life));
++    }
++    if(first>=last)return;
++    // Convert the scenery snapshot into a sampling mask. Check both ends of
++    // every tap, including adjacent rows for the expanding wave.
++    for(int y=first-reach;y<last+reach;++y) {
++        int a=W,b=0;
++        for(int j=std::max(first,y-reach);j<std::min(last,y+reach+1);++j) {
++            a=std::min(a,rows[j].lo);b=std::max(b,rows[j].hi);
++        }
++        samples[y]={a-reach,b+reach};
++        if(a>=b)continue;
++        auto now=screen->scan_line(y);
++        const auto *original=scene_fx::rear::snapshot?scene_fx::rear::original[y]:scenery[y];
++        int ty=scene_fx::tile(y+atmosphere::sy,15);
++        for(int x=a-reach;x<b+reach;) {
++            int tx=scene_fx::tile(x+atmosphere::sx,30);
++            int end=std::min(b+reach,30*(tx+1)-atmosphere::sx);
++            if(scene_fx::block(tx,ty)){
++                std::fill(scenery[y]+x,scenery[y]+end,0);x=end;continue;
++            }
++#if defined(__ARM_NEON)
++            for(;x+8<=end;x+=8) {
++                int k=y*W+x;
++                auto sprites=vqmovn_u16(vld1q_u16(scene_fx::owner+k));
++                auto blocked=vorr_u8(sprites,vld1_u8(scene_fx::contact::opacity+k));
++                auto changed=veor_u8(vld1_u8(original+x),vld1_u8(now+x));
++                vst1_u8(scenery[y]+x,vceq_u8(vorr_u8(blocked,changed),vdup_n_u8(0)));
++            }
++#endif
++            for(;x<end;++x){
++                int k=y*W+x;
++                scenery[y][x]=(original[x]==now[x] && !scene_fx::owner[k] &&
++                                !scene_fx::contact::opacity[k]);
++            }
++        }
++    }
++    sealed=true;
++}
++
++void upload(void *dst,int pitch) {
++    auto world=gpu_light::base.data();
++    // Match the original clip before dropping per-tap bounds checks.
++    if(left<gpu_light::x0 || right>gpu_light::x1 ||
++       top<gpu_light::y0 || bottom>gpu_light::y1)return;
++    // Add the HUD after lighting. Each point is compared once, even when
++    // several neighbouring rays sample it or cross the same thin edge.
++    for(int y=first-reach;y<last+reach;++y) {
++        int x=samples[y].lo,end=samples[y].hi;
++        if(x>=end)continue;
++        auto *mask=scenery[y];
++        const auto *src=world+y*W,*hud=presentation_screen->scan_line(y);
++#if defined(__ARM_NEON)
++        for(;x+16<=end;x+=16) {
++            auto same=vceqq_u8(vld1q_u8(src+x),vld1q_u8(hud+x));
++            vst1q_u8(mask+x,vandq_u8(vld1q_u8(mask+x),same));
++        }
++#endif
++        for(;x<end;++x)if(src[x]!=hud[x])mask[x]=0;
++    }
++    for(int y=first;y<last;++y){
++        auto line=reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(dst)+pitch*y);
++        const auto *src=world+y*W;
++        uint32_t todo=live[y];
++        while(todo) {
++            unsigned begin=__builtin_ctz(todo);
++            uint32_t gaps=~todo&(~0u<<begin);
++            unsigned stop=gaps?__builtin_ctz(gaps):32u;
++            todo&=gaps?~0u<<stop:0u;
++            int end=std::min(rows[y].hi,int(stop*16));
++            for(int x=std::max(rows[y].lo,int(begin*16));x<end;++x){
++                auto s=field[y][x];
++                if((!s.x && !s.y) || !scenery[y][x])continue;
++                int dir=s.x<0?-1:1;
++                int dx=(std::abs(s.x)*gainSteps+1)>>1;
++                int u=x+dir;
++                if(dx && !scenery[y][u])continue;
++                if(!s.y) {
++                    // Sample the two neighbours around the scaled position.
++                    // Every intervening texel is tested, even across thin edges.
++                    int start=x;
++                    if(dx>128) {
++                        start=u;u+=dir;dx-=128;
++                        if(!scenery[y][u])continue;
++                        if(dx>128) {
++                            start=u;u+=dir;dx-=128;
++                            if(!scenery[y][u])continue;
++                        }
++                    }
++                    if(src[start]==src[u] && src[x]==src[u])continue;
++                    const unsigned a=lut[src[start]],b=lut[src[u]],f=dx;
++                    unsigned rb=(a&0xff00ffu)*(128-f)+(b&0xff00ffu)*f;
++                    unsigned g=(a&0xff00u)*(128-f)+(b&0xff00u)*f;
++                    const auto bent=((rb>>7)&0xff00ffu)|((g>>7)&0xff00u);
++                    line[x]=bent;
++                    scene_fx::reflection::bend(x,y,bent);
++                    continue;
++                }
++                int dy=(std::abs(s.y)*gainSteps+1)>>1,step=s.y<0?-1:1;
++                int v=y+step;
++                if(!scenery[v][x])continue;
++                // The first triangle is the exact original 1x wave. For a longer
++                // ray, protect the entire sample rectangle, then interpolate in
++                // the triangle containing the fractional endpoint.
++                int cx=x,cy=y;
++                if(dx+dy>128) {
++                    int nx=(dx+127)>>7,ny=(dy+127)>>7;
++                    // The origin and first horizontal/vertical taps were
++                    // already checked. Short diagonal rays need one corner.
++                    if(nx<=1 && ny<=1) {
++                        if(nx && !scenery[v][u])continue;
++                    } else {
++                        int start=dir<0?x-nx:x;
++                        auto open=[&](const uint8_t *row) {
++                            // Both scalar and NEON masks have bit 0 set
++                            // for every open pixel. Read only the rectangle.
++                            if(nx==3) {
++                                uint32_t four;
++                                memcpy(&four,row,4);
++                                return (four&0x01010101u)==0x01010101u;
++                            }
++                            if(!nx)return row[0]!=0;
++                            return (row[0]&row[1]&row[nx])!=0;
++                        };
++                        bool clear=true;
++                        for(int j=0;j<=ny;++j)if(!open(scenery[y+j*step]+start)){clear=false;break;}
++                        if(!clear)continue;
++                    }
++                    cx+=dir*(dx>>7);cy+=step*(dy>>7);
++                    dx&=127;dy&=127;
++                    u=cx+dir;v=cy+step;
++                }
++                unsigned b=dx?lut[world[cy*W+u]]:0,c=dy?lut[world[v*W+cx]]:0;
++                if(dx+dy>128) {
++                    cx=u;cy=v;
++                    int old=dx;dx=128-dy;dy=128-old;
++                }
++                unsigned a=lut[world[cy*W+cx]];
++                unsigned wx=dx,wy=dy,w=128-wx-wy;
++                if(a==b && a==c && a==lut[src[x]])continue;
++                // Interpolate RGB with the current flash/tint palette. Leave
++                // alpha clear for the hardware light and HUD passes.
++                auto blend=[&](unsigned mask){
++                    return ((((a&mask)*w+(b&mask)*wx+(c&mask)*wy)>>7)&mask);
++                };
++                const auto bent=blend(0xff00ffu)|blend(0xff00u);
++                line[x]=bent;
++                scene_fx::reflection::bend(x,y,bent);
++            }
++        }
++    }
++}
++}
+diff --git a/port/impact_draw.h b/port/impact_draw.h
+new file mode 100644
+index 0000000..a931b1a
+--- /dev/null
++++ b/port/impact_draw.h
+@@ -0,0 +1,398 @@
++#pragma once
++// Renderer-only reactions. This code owns no objects, level pointers,
++// simulation random state, save data or additional textures.
++namespace reaction {
++using atmosphere::unit;
++using atmosphere::mix;
++using atmosphere::seed;
++constexpr int limit=2304; // Installed banks end at 2281. Unknown IDs stay inert.
++enum Kind { Empty, Metal, Broken, Stone, Leaves, Organic, Molten };
++Kind kind(int id) {
++    if(!id)return Empty;
++    if(id==49 || id==70 || id==77 || id==53 || id==65 || id==66 || id==69 ||
++       id==76 || id==1224)return Broken;
++    if((id>=1116 && id<=1134) || (id>=2033 && id<=2039))return Leaves;
++    if(id>=721 && id<=764)return Organic;
++    if((id>=500 && id<=634 && id!=607 && id!=610 && id!=546 && id!=547) ||
++       (id>=675 && id<=682) || (id>=2000 && id<2069))return Stone;
++    return Metal;
++}
++uint32_t masks[limit][15]{};
++uint16_t cells[GH][GW]{};
++int cell(int x,int y) {
++    int tx=tile(x,30),ty=tile(y,15);
++    if(unsigned(tx-ax)>=GW || unsigned(ty-ay)>=GH || covered(tx,ty))return 0;
++    return cells[ty-ay][tx-ax];
++}
++int inkAt(int x,int y) {
++    int id=cell(x,y);
++    return id && x>=0 && y>=0 && (masks[id][y%15]&(1u<<(x%30)))?id:0;
++}
++struct Time {uint32_t born;float fraction;};
++Time now(){return {atmosphere::tick,gpu_light::fraction};}
++float age(Time t) {
++    return float(uint16_t(atmosphere::tick-t.born))+gpu_light::fraction-t.fraction;
++}
++struct Hit {int x,y,nx,ny,id;Kind mat;};
++struct Request {int x,y;bool big,cool;};
++struct Scar {Time start;Hit h;int radius;unsigned grain;bool live;};
++struct Strike {Time start;Request req;Hit h;unsigned grain;bool live;};
++struct Puff {Time start;float x,y;Kind mat;unsigned grain;bool big,cool,live;};
++struct Lip {int l,r,y;};
++Scar marks[48]{};
++Strike strikes[20]{};
++Puff smoke[12]{};
++Request queue[16];
++Lip lips[64];
++int requested=0,waters=0,mhead=0,shead=0,phead=0;
++int motes=0,clouds=0,darkened=0,flashes=0,rays=0;
++// A mark can intersect at most three columns and four rows of 30x15
++// tiles. Keep the clipped intensity in world coordinates. Movement only
++// changes the destination, while any replaced or concealed cell rebuilds it.
++constexpr int maxRadius=19, diameter=2*maxRadius+1;
++struct Patch {
++    uint16_t ids[4][3];
++    uint8_t ink[diameter][diameter],lo[diameter],hi[diameter];
++    bool valid;
++    void prepare(const Scar &m) {
++        int r=m.radius,left=m.h.x-r,top=m.h.y-r,rr=r*r;
++        bool changed=!valid;
++        for(int j=tile(top,15),v=0;j<=tile(top+2*r,15);++j,++v)
++            for(int i=tile(left,30),u=0;i<=tile(left+2*r,30);++i,++u) {
++                int id=cell(i*30,j*15);
++                if(ids[v][u]!=id){ids[v][u]=id;changed=true;}
++            }
++        if(!changed)return;
++        valid=true;
++        int tx0=tile(left,30),ty0=tile(top,15);
++        for(int j=0;j<=2*r;++j) {
++            lo[j]=diameter;hi[j]=0;
++            int y=top+j,dy=j-r;
++            if(y<0)continue;
++            for(int i=0;i<=2*r;++i) {
++                int x=left+i,dx=i-r;
++                ink[j][i]=0;
++                if(x<0)continue;
++                int id=ids[y/15-ty0][x/30-tx0];
++                if(!(masks[id][y%15]&(1u<<(x%30))) || kind(id)!=m.h.mat)continue;
++                int depth=dx*m.h.nx+dy*m.h.ny;
++                int dist=dx*dx+dy*dy+depth*depth;
++                if(dist>=rr)continue;
++                unsigned grain=mix(unsigned(dx+41*dy)^m.grain);
++                int falloff=256-256*dist/rr-int(grain&63);
++                if(falloff<10)continue;
++                ink[j][i]=falloff-1; // store 1..256 with an implicit low unit
++                if(lo[j]>i)lo[j]=i;
++                hi[j]=i+1;
++            }
++        }
++    }
++};
++Patch patches[std::size(marks)]{};
++void reset() {
++    for(auto &s:marks)s.live=false;
++    for(auto &s:strikes)s.live=false;
++    for(auto &s:smoke)s.live=false;
++    requested=waters=mhead=shead=phead=0;
++    motes=clouds=darkened=flashes=rays=0;
++}
++void begin() {
++    memset(cells,0,sizeof(cells));
++    requested=waters=motes=clouds=darkened=flashes=rays=0;
++    for(auto &s:marks)if(s.live && (age(s.start)>=210 || age(s.start)<-.5f))s.live=false;
++    for(auto &s:strikes)if(s.live && (age(s.start)>=14 || age(s.start)<-.5f))s.live=false;
++    for(auto &p:smoke)if(p.live && (age(p.start)>=34 || age(p.start)<-.5f))p.live=false;
++}
++} // reaction
++
++void wall_mask(int id,TransImage *art,const uint8_t *points,int n) {
++    // One bit per opaque texel, cached once alongside the original collision
++    // classification. Transparent gaps and the air above a ramp stay clean.
++    using namespace reaction;
++    if(id<=0 || id>=limit || !art || art->Size().x!=30 || art->Size().y!=15)return;
++    auto *data=art->Data();
++    for(int y=0;y<15;++y) {
++        uint32_t bits=0;
++        for(int i=0;i<30;) {
++            i+=*data++;
++            if(i>=30)break;
++            int len=*data++;
++            if(len<=0 || i+len>30)return;
++            bits|=((1u<<len)-1u)<<i;
++            data+=len;i+=len;
++        }
++        if(n==4)for(int x=0;x<30;++x) {
++            bool pos=false,neg=false;
++            for(int j=0;j<6;j+=2) {
++                int cross=(points[j+2]-points[j])*(y-points[j+1])-
++                          (points[j+3]-points[j+1])*(x-points[j]);
++                pos|=cross>0;neg|=cross<0;
++            }
++            if(pos && neg)bits&=~(1u<<x);
++        }
++        masks[id][y]=bits;
++    }
++}
++void impact_pool(int l,int r,int y) {
++    using namespace reaction;
++    if(active && waters<int(std::size(lips)))lips[waters++]={l,r,y};
++}
++void strike(int x,int y,bool big,bool cool) {
++    using namespace reaction;
++    if(!active || requested==int(std::size(queue)) || x<atmosphere::sx-48 || x>atmosphere::sx+W+48 ||
++       y<atmosphere::sy-48 || y>atmosphere::sy+H+70)return;
++    queue[requested++]={x,y,big,cool};
++}
++
++// Draw under actors and the lighting passes. Combining nearby marks at
++// creation and taking the strongest shade keeps a long burst from going black.
++void stain(image *screen,const uint8_t *light) {
++    using namespace reaction;
++    if(!light || !screen || screen->Size().x!=W || screen->Size().y!=H)return;
++    constexpr int budget=4200;
++    static uint8_t shade[W*H]{};
++    static int touched[budget];
++    int count=0;
++    for(auto &m:marks)if(m.live && count<budget) {
++        int X=m.h.x-atmosphere::sx,Y=m.h.y-atmosphere::sy,r=m.radius;
++        if(X<-r || X>=W+r || Y<-r || Y>=H+r)continue;
++        if(covered(tile(m.h.x,30),tile(m.h.y,15)))continue;
++        if(inkAt(m.h.x,m.h.y)!=m.h.id){m.live=false;continue;}
++        float t=std::max(0.f,age(m.start));
++        int strength=int((m.h.mat==Stone?36:45)*unit((210-t)/68.f));
++        if(!strength)continue;
++        Patch &p=patches[&m-marks];
++        p.prepare(m);
++        for(int j=std::max(0,r-Y);j<=std::min(2*r,H-1+r-Y) && count<budget;++j) {
++            int end=std::min(int(p.hi[j]),W-X+r);
++            for(int i=std::max(int(p.lo[j]),r-X);i<end && count<budget;++i) {
++                int a=(strength*(1+p.ink[j][i]))>>8;
++                if(a<2)continue;
++                int k=(Y-r+j)*W+X-r+i;
++                if(!shade[k])touched[count++]=k;
++                if(a>shade[k])shade[k]=a;
++            }
++        }
++    }
++    for(int i=0;i<count;++i) {
++        int k=touched[i];
++        auto &p=screen->scan_line(k/W)[k%W];
++        if(p)p=light[256*(63-shade[k])+p];
++        shade[k]=0;
++    }
++    darkened=count;
++}
++
++namespace reaction {
++Hit nearest(const Request &a) {
++    // The original contact sprite is randomly offset by up to four pixels.
++    // Large blasts also originate well above their actual landing.
++    int reach=a.big?33:8;
++    for(int j=0;j<waters;++j) {
++        const auto &p=lips[j];
++        if(a.x>=p.l && a.x<p.r && a.y>=p.y-reach && a.y<=p.y+9)
++            return {a.x,p.y,0,-1,0,Molten};
++    }
++    const bool inside=inkAt(a.x,a.y)!=0;
++    constexpr int dirs[][2]={{0,1},{1,0},{-1,0},{0,-1}};
++    for(int i=1;i<=reach;++i)for(auto &v:dirs) {
++        int x=a.x+i*v[0],y=a.y+i*v[1];
++        if(bool(inkAt(x,y))==inside)continue;
++        if(inside){x-=v[0];y-=v[1];}
++        int id=inkAt(x,y),nx=inside?v[0]:-v[0],ny=inside?v[1]:-v[1];
++        if(!id || covered(tile(x+nx,30),tile(y+ny,15)))continue;
++        // Avoid aiming into a one-pixel hole in an otherwise solid tile.
++        if(inkAt(x+2*nx,y+2*ny) || inkAt(x+3*nx,y+3*ny))continue;
++        return {x,y,nx,ny,id,kind(id)};
++    }
++    return {a.x,a.y,0,-1,0,Empty};
++}
++void launch(const Request &a) {
++    for(auto &s:strikes)if(s.live && s.req.x==a.x && s.req.y==a.y &&
++            s.req.big==a.big && age(s.start)<3)return;
++    Hit h=nearest(a);
++    if(!a.big && h.mat==Empty)return;
++    unsigned k=mix(seed(h.x,h.y)^atmosphere::tick);
++    strikes[shead]={now(),a,h,k,true};
++    shead=(shead+1)%std::size(strikes);
++    if(config.scorch && (h.mat==Metal || h.mat==Broken || h.mat==Stone)) {
++        Scar *slot=nullptr;
++        for(auto &m:marks)if(m.live && m.h.id==h.id &&
++               std::abs(h.x-m.h.x)<5 && std::abs(h.y-m.h.y)<5){slot=&m;break;}
++        int r=a.big?16+int(k&3):5+int(k&1);
++        if(slot)r=std::max(r,slot->radius);
++        else {slot=&marks[mhead];mhead=(mhead+1)%std::size(marks);}
++        patches[slot-marks].valid=false;
++        *slot={now(),h,std::min(r,maxRadius),k,true};
++    }
++    if(!config.smoke || (!a.big && (h.mat==Leaves || h.mat==Organic)))return;
++    int x=a.big && h.mat!=Molten?a.x:h.x+4*h.nx;
++    int y=a.big && h.mat!=Molten?a.y:h.y+4*h.ny;
++    if(inkAt(x,y)){x=h.x+3*h.nx;y=h.y+3*h.ny;}
++    // Share a plume during sustained fire at the same point.
++    for(auto &p:smoke)if(p.live && p.big==a.big && age(p.start)<5 &&
++                          std::abs(x-p.x)<10 && std::abs(y-p.y)<10)return;
++    smoke[phead]={now(),float(x),float(y),h.mat,k,a.big,a.cool,true};
++    phead=(phead+1)%std::size(smoke);
++}
++
++void sprite(atmosphere::Stamp form,float x,float y,float w,float h,unsigned c,float f) {
++    if(motes>=88)return;
++    int before=atmosphere::count;
++    atmosphere::put(form,x-atmosphere::sx,y-atmosphere::sy,w,h,c,f);
++    motes+=atmosphere::count-before;
++}
++void particles(const Strike &s) {
++    using namespace atmosphere;
++    float t=std::max(0.f,age(s.start));
++    const auto &h=s.h;
++    if(h.mat==Empty || t>=13 || motes>=88)return;
++    bool wet=h.mat==Molten,stone=h.mat==Stone,plant=h.mat==Leaves || h.mat==Organic;
++    bool electric=h.mat==Broken && (s.grain&3)==0;
++    bool cool=s.req.cool || electric;
++    float x=h.x+2.5f*h.nx,y=h.y+2.5f*h.ny;
++    if((h.id && inkAt(h.x,h.y)!=h.id) || covered(tile(h.x,30),tile(h.y,15)))return;
++    if(!stone && !plant && t<2.7f && flashes<6) {
++        float strength=unit(1-t/2.7f);
++        unsigned color=wet?0xff7513:cool?0x76ccff:0xffae45;
++        sprite(pool_light,x,y,26,22,color,.87f*strength);
++        sprite(fleck,x,y,4.5f,4.5f,cool?0xdaffff:0xfff2b0,strength);
++        if(electric)for(int i=0;i<3;++i)
++            sprite(i&1?diagonal:reverse_diagonal,x+h.nx*(2+3*i),y-3*i,6,6,0x83dfff,strength);
++        lamp(x-sx,y-sy,42,color,.91f*strength);
++        ++flashes;
++    }
++    if(wet && t<5)for(int dir:{-1,1}) {
++        for(int j=0;j<waters;++j) {
++            auto &p=lips[j];
++            float at=x+dir*(2+t*2);
++            if(std::abs(p.y-h.y)<=2 && at>=p.l+3 && at<=p.r-3) {
++                sprite(strip,at,h.y,6,2,0xffae28,.97f*(1-t/5));break;
++            }
++        }
++    }
++    if(stone && t<9)
++        sprite(vapor,x+3*h.nx,y+3*h.ny-t,11+t*2,10+t,0xcaa37a,.43f*unit((9-t)*.2f));
++    if(wet && t<11 && !config.smoke)
++        sprite(vapor,x,y-2-t*1.7f,12+t,14+t,0xffce9c,.44f*unit((11-t)*.19f));
++    const int amount=wet?6:s.req.big?4:plant?5:stone?4:7;
++    for(int j=0;j<amount && motes<88;++j) {
++        unsigned k=mix(s.grain+211u*j);
++        float life=(plant?9:stone?6:7)+float(k&3);
++        if(t>=life)continue;
++        float normal=(wet?5.1f:plant?1.6f:stone?2.4f:3.3f)+(k>>8&31)*.137f;
++        float tangent=(int(k>>14&63)-31.5f)*(plant?.09f:wet?.105f:.172f);
++        float vx=h.nx*normal-h.ny*tangent,vy=h.ny*normal+h.nx*tangent;
++        if(h.nx)vy-=plant?1.4f:2.1f;
++        float g=plant?.53f:wet?1.82f:1.36f;
++        float X=x+vx*t,Y=y+vy*t+.5f*g*t*t;
++        if(plant)X+=2.2f*std::sin(.83f*t+j);
++        // A single skip at the first solid floor, independent of draw rate.
++        if(wet && Y>=h.y)continue;
++        if(!plant && !wet && vy+g*t>0 && t>1) {
++            for(int i=1;i<=int(t);++i) {
++                float dy=vy+i*g;
++                if(dy<=0)continue;
++                float cy=y+vy*i+.5f*g*i*i,cx=x+vx*i;
++                if(!inkAt(int(cx),int(cy)))continue;
++                float dt=t-i;
++                X=cx+vx*.64f*dt;Y=cy-dy*(.62f+.45f*dt)+.5f*g*dt*dt;
++                break;
++            }
++        }
++        if(inkAt(int(X),int(Y)) || covered(tile(int(X),30),tile(int(Y),15)))continue;
++        float f=unit((life-t)*.45f);
++        if(plant || stone) {
++            unsigned c=stone?(k&1?0x99704c:0xc29b78):h.mat==Organic?0xac3435:(k&1?0x86a342:0x517633);
++            sprite(vapor,X,Y,plant?5.3f:4.7f,plant?2.8f:4.1f,c,.96f*f);
++            sprite(fleck,X,Y,2.4f,1.7f,c,.52f*f);
++        } else {
++            unsigned c=cool?(t<3?0xd8ffff:0x559bff):t<2?0xffec8c:t<5?0xff941b:0xe63608;
++            if(t<4 || wet)sprite(fleck,X-.26f*vx,Y-.26f*(vy+g*t),2,2,cool?0x4489ff:0xff4708,.78f*f);
++            sprite(fleck,X,Y,wet?3.4f:2.2f,wet?3.8f:2.2f,c,f);
++        }
++    }
++}
++
++// Re-evaluate each lobe against this frame's emitters. A later beam can
++// light old smoke after the explosion and its sprite have disappeared.
++unsigned tint(float X,float Y,const Puff &p,float t) {
++    float r=0,g=0,b=0;
++    for(int i=0;i<nl && rays<96;++i) {
++        const auto &s=sources[i];
++        float x=std::clamp(X,s.x,s.x+s.width),y=std::clamp(Y,s.y,s.y+s.span);
++        float reach=s.beam?34.f:s.r*.92f;
++        float dd=(X-x)*(X-x)+(Y-y)*(Y-y);
++        if(dd>=reach*reach || reach<=0)continue;
++        float w=1-dd/(reach*reach);
++        float f=w*w*s.strength*(s.beam?2.55f:1.2f);
++        if(f<.01f)continue;
++        ++rays;
++        f*=transmission(int(X),int(Y),int(x),int(y),true);
++        r=std::max(r,f*((s.rgb>>16)&255));
++        g=std::max(g,f*((s.rgb>>8)&255));
++        b=std::max(b,f*(s.rgb&255));
++    }
++    float heat=unit(1-t/(p.big?8.f:4.f));
++    int base=p.mat==Molten?133:p.mat==Stone?91:75;
++    auto c=[](float z){return unsigned(std::min(255.f,z));};
++    return c(base+r+heat*(p.cool?25:110))<<16 |
++           c(base+g+heat*(p.cool?85:47))<<8 |
++           c(base+b+heat*(p.cool?130:15)+5);
++}
++void drift(const Puff &p) {
++    float t=std::max(0.f,age(p.start));
++    const bool steam=p.mat==Molten;
++    float life=p.big?34.f:steam?22.f:p.mat==Stone?14.f:11.f;
++    if(t>=life)return;
++    float v=t/life,dx=(int(p.grain&31)-15.5f)*.036f;
++    float rise=(steam?2.4f:p.big?1.8f:1.26f)*t;
++    float X=p.x+dx*t,Y=p.y-2;
++    // Slow upward motion at a ceiling and spread out along it.
++    float flow=0;
++    for(int k=0;k<int(rise);++k) {
++        if(inkAt(int(p.x),int(Y)-2) || covered(tile(int(p.x),30),tile(int(Y)-2,15))) {
++            flow=rise-k;break;
++        }
++        Y-=1;
++    }
++    if(!flow)Y-=rise-int(rise);
++    float size=p.big?16+30*v:steam?9+18*v:6+12*v;
++    float power=unit((1-v)*1.6f)*unit(.23f+t*.48f)*(p.big?.54f:steam?.52f:.41f);
++    int n=p.big?3:2;
++    for(int i=0;i<n && clouds<24;++i) {
++        float sign=i==0?-1.f:i==1?1.f:0.f;
++        float x=X+sign*(.28f*size+.56f*flow)+std::sin(.20f*t+2*i)*size*.12f;
++        float y=Y+(i==2?-size*.22f:i*2.f);
++        if(inkAt(int(x),int(y)) || covered(tile(int(x),30),tile(int(y),15)))continue;
++        x-=atmosphere::sx;y-=atmosphere::sy;
++        if(x<-size || x>W+size || y<-size || y>H+size)continue;
++        float w=size*(i==2?1.35f:1.12f),h=std::max(6.f,size*(.92f+.13f*i)-.46f*flow);
++        atmosphere::put(atmosphere::vapor,x,y,w,h,tint(x,y,p,t),power);
++        ++clouds;
++    }
++}
++void finish() {
++    for(int i=0;i<requested;++i)launch(queue[i]);
++    // Newest first. A full pool should preserve the current impact.
++    if(config.impacts)for(int i=0;i<int(std::size(strikes)) && motes<88;++i) {
++        auto &s=strikes[(shead+std::size(strikes)-1-i)%std::size(strikes)];
++        if(s.live)particles(s);
++    }
++    if(config.scorch) {
++        int hot=0;
++        for(auto &m:marks)if(m.live && hot<8) {
++            float t=std::max(0.f,age(m.start));
++            if(t>=6 || m.h.mat==Stone || inkAt(m.h.x,m.h.y)!=m.h.id)continue;
++            float q=1-t/6;
++            atmosphere::put(atmosphere::pool_light,m.h.x-atmosphere::sx,m.h.y-atmosphere::sy,
++                            m.radius*1.6f,m.radius*1.6f,0xff550e,q*q*.76f);
++            ++hot;
++        }
++    }
++    if(config.smoke)for(int i=0;i<int(std::size(smoke)) && clouds<24;++i) {
++        auto &p=smoke[(phead+std::size(smoke)-1-i)%std::size(smoke)];
++        if(p.live)drift(p);
++    }
++}
++} // reaction
+diff --git a/port/phase2b.h b/port/phase2b.h
+new file mode 100644
+index 0000000..60cf098
+--- /dev/null
++++ b/port/phase2b.h
+@@ -0,0 +1,60 @@
++#pragma once
++#include <cstdint>
++#include <optional>
++struct SDL_Texture;
++struct SDL_Rect;
++struct SDL_FRect;
++class image;
++class TransImage;
++namespace scene_fx {
++struct Options {
++    bool sprites, geometry, dynamics, environment, kick;
++    bool contacts=true, projected=true, reflections=false, wallReflections=false;
++    bool impacts=false, scorch=false, smoke=false, background=false;
++    bool reactions()const{return impacts||scorch||smoke;}
++    bool reflective()const{return reflections||wallReflections||background;}
++    bool shadows()const{return contacts||projected;}
++    bool any()const{return sprites||geometry||dynamics||environment||kick||shadows()||reflective()||reactions();}
++};
++inline Options config{true,true,true,true,false};
++inline bool active=false, capturing=false;
++inline int actors=0,lit=0,edges=0,clipped=0,echoes=0;
++enum Material : uint8_t { None, Armour, Creature, Fragment, Machine, Walkway };
++void reset();
++void begin();
++void wall(int x,int y,int id,bool overlay=false);
++void wall_mask(int id,TransImage *art,const uint8_t *points,int n);
++void stain(image *screen,const uint8_t *light);
++void strike(int x,int y,bool big,bool cool);
++void impact_pool(int left,int right,int y);
++void cover(int left,int top,int right,int bottom);
++bool covered(int tx,int ty);
++bool solid(int x,int y);
++void door(int x,int y,int height,float open);
++void lamp(float x,float y,float radius,unsigned rgb,float amount,float span=0,bool beam=false);
++void panel_light(float x,float y,unsigned rgb,float brightness);
++void backdrop(int x,int y,int id);
++void scenery(int tx,int ty,int id);
++void capture_scenery(image *screen);
++void wall_edges(int tx,int ty,int id,bool left,bool right);
++void deck(int tx,int ty,int id,int above,int below);
++void capture_decks(image *screen);
++void surface(int x,int y,const uint8_t *points,int count,int direction=1);
++enum class FloorObject : uint8_t { Body, Part, Pickup, Sphere };
++void cleaner_shadow(int x,int foot,int direction);
++void object_shadow(TransImage *sprite,int x,int y,FloorObject kind,int depth,std::optional<int> axis={});
++void stamp(TransImage *sprite,int x,int y,Material kind,bool cast,std::optional<int> runCenter);
++void finish(image *screen);
++void blast(int x,int y,float phase,bool big,bool cool,bool flame);
++void wake(int x,int y,int vx,int vy);
++struct DustOffset { float x,lift; };
++DustOffset dust(int tx,int ty,int index,float phase,float x,float y);
++void hot(float left,float top,float right,float intensity);
++float lava_spill(int edge,int y,int direction);
++void end_objects();
++void upload(void *dst,int pitch);
++bool shaded();
++int offset();
++int copy(SDL_Texture *tex,const SDL_Rect *src,const SDL_FRect &rect,float x,float y,
++         float scaleX,float scaleY,unsigned r,unsigned g,unsigned b);
++}
+diff --git a/port/phase2b_draw.h b/port/phase2b_draw.h
+new file mode 100644
+index 0000000..69abd88
+--- /dev/null
++++ b/port/phase2b_draw.h
+@@ -0,0 +1,495 @@
++#pragma once
++// Private to video.cpp. All coordinates here are game pixels, before the
++// 640x240 CRT transform. Nothing points back into the level or the sprite cache.
++#include "transimage.h"
++namespace scene_fx {
++namespace {
++constexpr int W=384,H=240;
++constexpr int GW=22,GH=36;
++struct Door {int x,y,h;float open;};
++struct Lamp {float x,y,r,strength,span;unsigned rgb;float width=0;bool beam=false;};
++struct Body {int x,y;Material kind;};
++struct Run {int at,len;};
++struct Shade {int r,g,b,dx,dy;};
++int ax=0,ay=0,nd=0,nl=0,nruns=0,kick=0;
++float px,py,wind;
++// Each fixture has four motes. The repeat distance exceeds the entire
++// visible area including the offscreen margin. Validate ownership on reuse.
++struct Mote {
++    int tx,ty;
++    uint32_t scene,tick;
++    float fraction,phase,flow;
++    DustOffset offset;
++};
++Mote motes[32][32][4];
++uint32_t dustScene=1;
++int candidates=0,previous=0;
++float reach=512;
++unsigned blasts=0;
++enum Cell : uint8_t { Air, Terrain, Concealed, Downhill, Uphill };
++Cell walls[GH][GW];
++bool debris[GH][GW];
++Door doors[24];
++Lamp sources[640];
++Body bodies[1024];
++Shade shades[1024];
++Run runs[16384];
++uint16_t owner[W*H];
++uint8_t ink[W*H];
++
++float clamp01(float x){return std::clamp(x,0.f,1.f);}
++int tile(int v,int n){return v>=0?v/n:-1-((-1-v)/n);}
++bool block(int tx,int ty) {
++    return unsigned(tx-ax)<GW && unsigned(ty-ay)<GH && walls[ty-ay][tx-ax];
++}
++// A metal ramp fills only the lower triangle of its tile. For reflected
++// light, test the signed height of the ray at both ends of the crossing.
++// Height varies linearly between these two points. Other lighting and all
++// collision keep their original occupancy test.
++bool above_bank(int tx,int ty,int u,int v,int dx,int dy) {
++    Cell c=walls[ty-ay][tx-ax];
++    if(!dx || (c!=Downhill && c!=Uphill))return false;
++    const int left=30*tx,top=15*ty;
++    auto clear=[&](int x) {
++        int fall=c==Downhill?x-left:left+30-x;
++        int delta=(2*(v-top)-fall)*dx+2*(x-u)*dy;
++        return dx>0?delta<=0:delta>=0;
++    };
++    return clear(std::max(left,std::min(u,u+dx))) &&
++           clear(std::min(left+30,std::max(u,u+dx)));
++}
++float transmission(int x,int y,int X,int Y,bool rampRay=false) {
++    if(!config.geometry)return 1;
++    // Walk the actual solid tiles between receiver and emitter. A lamp
++    // mounted in a wall can light the open side of its own cell.
++    int u=x+atmosphere::sx,v=y+atmosphere::sy;
++    int dx=X-x,dy=Y-y;
++    int tx=tile(u,30),ty=tile(v,15);
++    int ex=tile(u+dx,30),ey=tile(v+dy,15);
++    int stepx=dx>0?1:-1,stepy=dy>0?1:-1;
++    if(!nd && tx==ex && ty==ey)return 1;
++    int nx=dx>0?30*(tx+1)-u:u-30*tx, ny=dy>0?15*(ty+1)-v:v-15*ty;
++    for(int k=0;k<32 && (tx!=ex || ty!=ey);++k) {
++        if(tx!=ex && (ty==ey || nx*std::abs(dy)<ny*std::abs(dx))) {tx+=stepx;nx+=30;}
++        else {ty+=stepy;ny+=15;}
++        if((tx!=ex || ty!=ey) && block(tx,ty) && (!rampRay || !above_bank(tx,ty,u,v,dx,dy)))return 0;
++    }
++    float t=1;
++    for(int i=0;i<nd && dx;++i) {
++        auto &d=doors[i];
++        if((x<d.x)==(X<d.x))continue;
++        float cy=y+float(d.x-x)*dy/dx;
++        if(cy>=d.y-d.h && cy<=d.y)t*=d.open;
++    }
++    return t;
++}
++}
++#include "contact_draw.h"
++#include "cast_draw.h"
++#include "reflection_draw.h"
++#include "impact_draw.h"
++#include "background_light.h"
++void begin(){
++    active=atmosphere::active && (config.any() || atmosphere::options.heat || atmosphere::cones() || atmosphere::options.spatter);
++    // Only captured runs ever write owner. Erase the previous runs,
++    // including the high bit used for shaded pixels, before resetting
++    // the list. One bulk clear is cheaper in a packed room.
++    if(nruns>1100)memset(owner,0,sizeof(owner));
++    else for(int i=0;i<nruns;++i)
++        std::fill_n(owner+runs[i].at,runs[i].len,uint16_t(0));
++    capturing=false;nd=nl=nruns=actors=lit=edges=clipped=echoes=kick=0;wind=0;
++    // Concealment applies to emissive art even with lighting and shadows off.
++    ax=tile(atmosphere::sx,30)-4;ay=tile(atmosphere::sy,15)-9;
++    memset(walls,0,sizeof(walls));
++    reflection::clear();
++    rear::clear();
++    if(active && config.reactions())reaction::begin();
++    if(!active)return;
++    previous=candidates;
++    candidates=blasts=0;
++    // Outside unusually crowded scenes this radius covers the entire view.
++    // Narrow only the extra sprite edge pass, never simulation or base art.
++    float target=std::clamp(4600.f/std::max(1,previous-50),54.f,512.f);
++    reach+=std::clamp(target-reach,-128.f,16.f);
++    memset(debris,0,sizeof(debris));
++    if(config.shadows() || atmosphere::cones() || atmosphere::options.spatter || contact::used)contact::clear();
++    projection::clear();
++}
++void wall(int tx,int ty,int id,bool overlay) {
++    if(unsigned(tx-ax)>=GW || unsigned(ty-ay)>=GH)return;
++    if(config.reactions() && !overlay && id>0 && id<reaction::limit)
++        reaction::cells[ty-ay][tx-ax]=id;
++    int m=config.reflective()?reflection::material(id).rake:0;
++    walls[ty-ay][tx-ax]=m>0?Downhill:m<0?Uphill:Terrain;
++}
++void cover(int left,int top,int right,int bottom) {
++    // Inclusive picture bounds. Test cell centres so a one-pixel overhang
++    // never masks the next lamp. Mirroring is handled by picture_space().
++    const int x0=std::max(ax,tile(left+14,30)),x1=std::min(ax+GW-1,tile(right-15,30));
++    const int y0=std::max(ay,tile(top+7,15)),y1=std::min(ay+GH-1,tile(bottom-7,15));
++    for(int ty=y0;ty<=y1;++ty)for(int tx=x0;tx<=x1;++tx)
++        walls[ty-ay][tx-ax]=Concealed;
++}
++bool covered(int tx,int ty) {
++    return unsigned(tx-ax)<GW && unsigned(ty-ay)<GH && walls[ty-ay][tx-ax]==Concealed;
++}
++bool solid(int tx,int ty) {return active && config.geometry && block(tx,ty);}
++void door(int x,int y,int height,float open) {
++    if(active && config.geometry && open<1 && nd<int(std::size(doors)))
++        doors[nd++]={x-atmosphere::sx,y-atmosphere::sy,height,clamp01(open)};
++}
++void lamp(float x,float y,float radius,unsigned rgb,float amount,float span,bool beam) {
++    if(!active || (!config.sprites && !config.projected && !config.reflective() && !config.smoke) || amount<=.01f || nl==int(std::size(sources)))return;
++    if(x+radius<0 || y+radius+span<0 || x-radius>W || y-radius>H)return;
++    sources[nl++]={x,y,radius,amount,span,rgb,0,beam};
++}
++
++// Capture the opaque spans at the precise draw position including transient
++// upper-body alignment and the alternate ladder sprite. Transparent holes and
++// the original cloaking/afterimage passes are intentionally left alone.
++void stamp(TransImage *sprite,int x,int y,Material kind,bool cast,std::optional<int> runCenter) {
++    if(!capturing || !sprite || !kind || actors+1>=int(std::size(bodies)))return;
++    auto size=sprite->Size();
++    if(x>=W || y>=H || x+size.x<=0 || y+size.y<=0 || !size.x || !size.y)return;
++    ++candidates;
++    if(kind!=Armour && reach<510) {
++        float dx=x+size.x*.5f-px,dy=y+size.y*.5f-py;
++        float rad=kind==Fragment?reach:reach*1.42f;
++        if(dx*dx+dy*dy>=rad*rad)return;
++    }
++    if(kind==Fragment) {
++        // Settled piles share a single bright edge per world tile. The base
++        // art and the broad, blended lighting still cover the whole pile.
++        int i=tile(x+size.x/2+atmosphere::sx,30)-ax;
++        int j=tile(y+size.y/2+atmosphere::sy,15)-ay;
++        if(unsigned(i)<GW && unsigned(j)<GH) {
++            if(debris[j][i])return;
++            debris[j][i]=true;
++        }
++    }
++    int id=++actors;
++    bodies[id]={x+size.x/2,y+size.y/2,kind};
++    int firstRun=nruns;
++    contact::Stride stride;
++    if(runCenter)std::fill_n(stride.sole,std::size(stride.sole),0);
++    int left=x+size.x,right=x-1;
++    auto data=sprite->Data();
++    for(int j=0;j<size.y && y+j<H;++j) {
++        for(int i=0;i<size.x;) {
++            i+=*data++;
++            if(i>=size.x)break;
++            int n=*data++;
++            if(n<=0 || i+n>size.x)return;
++            if(runCenter) {
++                int lift=size.y-1-j;
++                if(lift<int(std::size(stride.weight)))stride.span(x+i-*runCenter,n,lift);
++            } else if(cast && j>=size.y-3) {
++                left=std::min(left,x+i);
++                right=std::max(right,x+i+n-1);
++            }
++            int a=std::max(0,x+i),b=std::min(W,x+i+n);
++            if(y+j>=0 && b>a && nruns<int(std::size(runs))) {
++                int at=(y+j)*W+a;
++                runs[nruns++]={at,b-a};
++                const auto *src=main_screen->scan_line(y+j)+a;
++                int len=b-a;
++                if(len<=7) {
++                    for(int k=0;k<len;++k){owner[at+k]=uint16_t(id);ink[at+k]=src[k];}
++                } else {
++                    std::fill_n(owner+at,len,uint16_t(id));
++                    memcpy(ink+at,src,len);
++                }
++            }
++            data+=n;i+=n;
++        }
++    }
++    if(config.projected && (cast || kind==Armour) && nruns>firstRun)
++        projection::remember(id,firstRun,nruns,runCenter.value_or(x+size.x/2),y+size.y-1,cast);
++    if(config.contacts) {
++        if(runCenter)contact::cast(*runCenter,*runCenter,y+size.y-1,&stride);
++        else if(cast)contact::cast(left,right,y+size.y-1);
++    }
++}
++namespace {
++Shade illuminate(const Body &o) {
++    float cr=0,cg=0,cb=0,strong=0; int dx=0,dy=0;
++    for(int i=0;i<nl;++i) {
++        const auto &l=sources[i];
++        // The nearest point on a pool (horizontal) or a tube (vertical)
++        // supplies both the distance and the incident light direction.
++        float hitX=l.width>0 ? std::clamp(float(o.x),l.x,l.x+l.width) : l.x;
++        float X=hitX-o.x;
++        if(std::abs(X)>=l.r)continue;
++        float Y=std::clamp(float(o.y),l.y,l.y+l.span)-o.y;
++        float dd=X*X+Y*Y;
++        if(dd>=l.r*l.r)continue;
++        float q=1-dd/(l.r*l.r);
++        float f=q*q*l.strength;
++        if(f<.026f)continue;
++        f*=transmission(o.x,o.y,int(hitX),int(o.y+Y));
++        cr+=((l.rgb>>16)&255)*f;cg+=((l.rgb>>8)&255)*f;cb+=(l.rgb&255)*f;
++        if(f>strong) {
++            strong=f;dx=std::abs(X)*2>=std::abs(Y)?(X<0?-1:1):0;
++            dy=std::abs(Y)*2>=std::abs(X)?(Y<0?-W:W):0;
++            if(dd<4){dx=0;dy=-W;}
++        }
++    }
++    if(!strong)return {};
++    float fade=1;
++    if(o.kind!=Armour && reach<510) {
++        float radius=o.kind==Fragment?reach:reach*1.42f;
++        float x=o.x-px,y=o.y-py;
++        fade=clamp01(3*(1-(x*x+y*y)/(radius*radius)));
++    }
++    float scale=fade*(o.kind==Armour?152.f:o.kind==Fragment?92.f:118.f)/std::max({255.f,cr,cg,cb});
++    return {int(cr*scale),int(cg*scale),int(cb*scale),dx,dy};
++}
++}
++void finish(image *screen) {
++    capturing=false;
++    if(active && config.reactions())reaction::finish();
++    if(active && config.reflective())reflection::seal(screen);
++    if(active && config.background)rear::seal(screen);
++    if(!active || !actors || !nl)return;
++    if(config.projected)projection::draw();
++    if(!config.sprites)return;
++    for(int i=1;i<=actors;i++) {
++        shades[i]=illuminate(bodies[i]);
++        if(shades[i].r || shades[i].g || shades[i].b)++lit;
++    }
++    if(!lit)return;
++    // Discard any pixel that was subsequently painted over, before the
++    // indexed lighting pass changes the palette indices.
++    for(int i=0;i<nruns;i++) {
++        int k=runs[i].at;
++        auto *row=screen->scan_line(k/W)+k%W;
++        int j=0;
++#if defined(__ARM_NEON)
++        for(;j+8<=runs[i].len;j+=8) {
++            auto same=vceq_u8(vld1_u8(ink+k+j),vld1_u8(row+j));
++            auto keep=vreinterpretq_u16_s16(vmovl_s8(vreinterpret_s8_u8(same)));
++            vst1q_u16(owner+k+j,vandq_u16(vld1q_u16(owner+k+j),keep));
++        }
++#endif
++        for(;j<runs[i].len;++j)if(ink[k+j]!=row[j])owner[k+j]=0;
++    }
++}
++bool shaded(){return active && (lit>0 || (config.shadows() && contact::used) || rear::ready || reflection::ready);}
++void upload(void *dst,int pitch) {
++    if(!shaded())return;
++    if(config.shadows())contact::upload(dst,pitch);
++    if(reflection::ready)reflection::upload(dst,pitch);
++    if(!lit)return;
++    // Accumulate once per visible pixel even where several sprites overlap.
++    for(int i=0;i<nruns;++i) {
++        int k=runs[i].at,x=k%W,y=k/W;
++        if(y<gpu_light::y0 || y>=gpu_light::y1)continue;
++        auto pixels=reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(dst)+y*pitch)+x;
++        auto indices=presentation_screen->scan_line(y);
++        for(int j=0;j<runs[i].len;++j,++k,++x) {
++            unsigned id=owner[k];
++            if(!id || id>unsigned(actors))continue;
++            auto &s=shades[id];
++            if(!(s.r|s.g|s.b))continue;
++            if(x<gpu_light::x0 || x>=gpu_light::x1 || indices[x]!=gpu_light::base[k])continue;
++            uint32_t p=lut[indices[x]]; // streaming texture is write-only
++            if(config.shadows() && bodies[id].kind==Walkway && contact::opacity[k] && contact::receiver(k))
++                p=contact::darken(p,contact::opacity[k]);
++            auto exposed=[&](int d){
++                if(!d || unsigned(k+d)>=W*H || (d==-1 && !x) || (d==1 && x==W-1))return false;
++                return !owner[k+d];
++            };
++            bool rim=exposed(s.dx)||exposed(s.dy);
++            int r=(p>>16)&255,g=(p>>8)&255,b=p&255;
++            int w=rim?232:25+((r+g+b)>>4);
++            edges+=rim;
++            r+=((255-r)*s.r*w)>>16;
++            g+=((255-g)*s.g*w)>>16;
++            b+=((255-b)*s.b*w)>>16;
++            owner[k]|=0x8000u;
++            pixels[j]=(r<<16)|(g<<8)|b;
++        }
++    }
++}
++
++// Crop a halo in texture space. This keeps the renderer's viewport clip
++// intact and the centre of the falloff fixed while the camera moves.
++int copy(SDL_Texture *tex,const SDL_Rect *src,const SDL_FRect &rect,float x,float y,
++         float scaleX,float scaleY,unsigned r,unsigned g,unsigned b) {
++    if(!active || !config.geometry)return SDL_RenderCopyF(renderer,tex,src,&rect);
++    const int u=int(std::floor(x))+atmosphere::sx,v=int(std::floor(y))+atmosphere::sy;
++    int tx=tile(u,30),ty=tile(v,15);
++    float w=rect.w/scaleX,h=rect.h/scaleY;
++    float X=rect.x/scaleX,Y=rect.y/scaleY;
++    float l=X,t=Y,R=X+w,B=Y+h;
++    // Let a few pixels of the nearest surface catch the glow.
++    for(int i=tx-1;i>=ax && (i+1)*30-atmosphere::sx>l+3;--i)
++        if(block(i,ty)){l=(i+1)*30-atmosphere::sx-3;break;}
++    for(int i=tx+1;i<ax+GW && i*30-atmosphere::sx<R-3;++i)
++        if(block(i,ty)){R=i*30-atmosphere::sx+3;break;}
++    for(int j=ty-1;j>=ay && (j+1)*15-atmosphere::sy>t+3;--j)
++        if(block(tx,j)){t=(j+1)*15-atmosphere::sy-3;break;}
++    for(int j=ty+1;j<ay+GH && j*15-atmosphere::sy<B-3;++j)
++        if(block(tx,j)){B=j*15-atmosphere::sy+3;break;}
++    SDL_Rect s=src?*src:SDL_Rect{0,0,64,64};
++    auto draw=[&](float a,float z,float f) {
++        if(f<=0 || z<=a || B<=t)return 0;
++        auto A=int(std::lround((a-X)*s.w/w)),Z=int(std::lround((z-X)*s.w/w));
++        auto U=int(std::lround((t-Y)*s.h/h)),V=int(std::lround((B-Y)*s.h/h));
++        if(A>=Z || U>=V)return 0;
++        SDL_Rect part{s.x+A,s.y+U,Z-A,V-U};
++        SDL_FRect out{a*scaleX,t*scaleY,(z-a)*scaleX,(B-t)*scaleY};
++        if(f<1 && SDL_SetTextureColorMod(tex,Uint8(r*f),Uint8(g*f),Uint8(b*f))<0)return -1;
++        int status=SDL_RenderCopyF(renderer,tex,&part,&out);
++        if(f<1 && SDL_SetTextureColorMod(tex,r,g,b)<0)return -1;
++        return status;
++    };
++    // The nearest sliding door on each side can attenuate the far side.
++    float L=l,D=R,lf=1,rf=1;
++    for(int i=0;i<nd;++i) {
++        auto &d=doors[i];
++        if(y<d.y-d.h || y>d.y)continue;
++        if(d.x<x && d.x>L){L=d.x;lf=d.open;}
++        if(d.x>x && d.x<D){D=d.x;rf=d.open;}
++    }
++    if(l==X && R==X+w && t==Y && B==Y+h && L==l && D==R)
++        return SDL_RenderCopyF(renderer,tex,src,&rect);
++    ++clipped;
++    if(draw(l,L,lf)<0 || draw(D,R,rf)<0)return -1;
++    return draw(L,D,1);
++}
++namespace {
++struct Plume {
++    int x,y; uint32_t tick;
++    float fraction,phase;
++    bool live,cool;
++};
++Plume plumes[32]{};
++
++}
++void reset() {
++    heat::reset();
++    atmosphere::shower::clear();
++    reaction::reset();
++    ++dustScene;
++    active=capturing=false;wind=0;kick=0;candidates=previous=0;reach=512;
++    for(auto &s:plumes)s={};
++}
++void wake(int x,int y,int vx,int vy) {
++    px=x-atmosphere::sx; py=y-atmosphere::sy-17;
++    wind=std::clamp(vx*1.3f,-8.f,8.f);
++    if(!vx)wind=std::clamp(vy*.35f,-2.f,2.f);
++}
++DustOffset dust(int tx,int ty,int index,float phase,float x,float y){
++    if(!active || !config.environment)return {};
++    auto &m=motes[ty&31][tx&31][index];
++    const auto tick=atmosphere::tick;
++    const float fraction=gpu_light::fraction;
++    const float dt=float(tick-m.tick)+fraction-m.fraction;
++    // A cycle wraps when the old speck has faded out. The incoming one
++    // starts clean even when the fixture crossed a camera boundary.
++    if(m.scene!=dustScene || m.tx!=tx || m.ty!=ty || phase<m.phase || dt<0 || dt>24) {
++        m={tx,ty,dustScene,tick,fraction,phase,0,{}};
++        return {};
++    }
++    m.tick=tick;m.fraction=fraction;m.phase=phase;
++    if(dt==0)return m.offset;
++    float dx=x-px,dy=y-py;
++    float push=wind*clamp01(1-(dx*dx+dy*dy)/1800.f);
++    if(!push && std::abs(m.flow)<.005f && std::abs(m.offset.x)<.005f && m.offset.lift<.005f) {
++        m.flow=0;m.offset={};return {};
++    }
++    // Filter the air motion first, then let the particle follow and settle.
++    // Lift has its own history so a direction change never drops a speck.
++    m.flow+=(push-m.flow)*(1.f-std::exp(-.85f*dt));
++    float blend=1.f-std::exp(-(std::abs(push)>.05f?.74f:.24f)*dt);
++    m.offset.x+=(m.flow-m.offset.x)*blend;
++    m.offset.lift+=(std::abs(m.flow)*.6f-m.offset.lift)*blend;
++    return m.offset;
++}
++int offset(){return config.kick ? kick:0;}
++void blast(int x,int y,float phase,bool big,bool cool,bool flame) {
++    if(!active || !gpu_light::bursts)return;
++    float X=x-atmosphere::sx,Y=y-atmosphere::sy;
++    float q=1-phase;
++    if(big && config.kick && phase<.055f && X>=0 && Y>=0 && X<W && Y<H)
++        kick=X>W/2?1:-1;
++    lamp(X,Y,big?99:flame?43:55,cool?0x7fdcff:0xff8729,(big?1.24f:.71f)*q*q);
++    if(!big || !config.dynamics || X<-90 || X>W+90 || Y<-72 || Y>H+85)return;
++    ++blasts;
++    Plume *slot=nullptr;
++    for(auto &s:plumes) {
++        if(s.live && s.x==x && s.y==y && s.cool==cool){slot=&s;break;}
++        if(!s.live && !slot)slot=&s;
++    }
++    if(slot)*slot={x,y,atmosphere::tick,gpu_light::fraction,phase,true,cool};
++}
++void end_objects(){
++    if(!active || !config.dynamics)return;
++    // Merge overlapping smoke and embers. One centre per local rising plume.
++    bool smoke[10][10]{};
++    // Several blast sprites in one area already supply their rolling smoke.
++    // Spare the extra layer during their overlap, retain the afterglow.
++    const bool crowded=blasts>8;
++    for(auto &s:plumes) {
++        if(!s.live)continue;
++        float age=std::max(0.f,float(uint16_t(atmosphere::tick-s.tick))+gpu_light::fraction-s.fraction);
++        if(age>=13){s={};continue;}
++        float p=age/13.f;
++        float X=s.x-atmosphere::sx,Y=s.y-atmosphere::sy;
++        if(X<-62 || X>W+62 || Y<-48 || Y>H+92)continue;
++        if(crowded && (age<.01f || echoes>=5))continue;
++        int col=tile(s.x,72)-tile(atmosphere::sx,72)+1;
++        int row=tile(s.y,48)-tile(atmosphere::sy,48)+1;
++        if(unsigned(col)<10 && unsigned(row)<10) {
++            if(smoke[row][col])continue;
++            smoke[row][col]=true;
++        }
++        ++echoes;
++        float f=clamp01((s.phase-.27f)*1.45f)*(1-p)*(1-p);
++        float side=(atmosphere::seed(s.x,s.y)&4)?1.f:-1.f;
++        if(atmosphere::options.translucent && !config.smoke)
++            atmosphere::put(atmosphere::vapor,X+side*(4+16*p),Y-14-19*s.phase-29*p,
++                            36+32*s.phase+27*p,19+24*s.phase+23*p,s.cool?0x899bb5:0x94867c,.39f*f);
++        if(atmosphere::options.particles)for(int i=0;i<(crowded?1:3);++i){
++            float a=s.phase+.86f*p;
++            float dx=side*((i-1)*18.f+5)*a;
++            float dy=-(21+5*i)*a+6*a*a;
++            atmosphere::put(atmosphere::fleck,X+dx+2*std::sin(a*7+i),Y+dy,2,2,
++                            s.cool?0x8bdbff:0xff8229,f*(.57f+.43f*atmosphere::pulse(3*a+i*.2f)));
++        }
++    }
++}
++// The glowing surface sits in a floor tile. Trace to its exposed lip
++// so that the floor itself does not hide it from a nearby sprite.
++void hot(float left,float top,float right,float intensity) {
++    constexpr float radius=76;
++    if(!active || (!config.sprites && !config.projected && !config.reflective() && !config.smoke) || nl==int(std::size(sources)) ||
++       right+radius<0 || left-radius>W || top+radius<0 || top-radius>H)return;
++    sources[nl++]={left,top-1,radius,intensity,0,0xff621c,right-left};
++}
++
++// Compress the falloff into the facing wall, instead of cutting an
++// already-bright halo off at the first solid tile. Doors still block spill.
++float lava_spill(int edge,int y,int direction) {
++    float radius=32;
++    if(!active || !config.geometry)return radius;
++    int tx=tile(edge-(direction>0),30),ty=tile(y,15);
++    for(int i=0;i<=2;++i,tx+=direction) {
++        int distance=direction>0 ? tx*30-edge : edge-(tx+1)*30;
++        if(distance>=radius)break;
++        if(block(tx,ty)) {
++            radius=std::min(radius,float(std::max(0,distance)+18));
++            break;
++        }
++    }
++    for(int i=0;i<nd;++i) {
++        auto &d=doors[i];
++        int v=y-atmosphere::sy;
++        if(v<d.y-d.h || v>d.y)continue;
++        float dist=direction*(d.x+atmosphere::sx-edge);
++        if(dist>=0 && dist<radius)radius=dist+(radius-dist)*d.open;
++    }
++    return radius;
++}
++} // scene_fx
+diff --git a/port/shaft_draw.h b/port/shaft_draw.h
+new file mode 100644
+index 0000000..4cf8281
+--- /dev/null
++++ b/port/shaft_draw.h
+@@ -0,0 +1,236 @@
++#pragma once
++// Pinedra's fixed-function renderer blends one small patch per visible light.
++// Work in lamp space so scrolling never changes the sample grid. Each texel
++// covers two logical pixels horizontally and two vertically.
++namespace atmosphere::beams {
++namespace {
++constexpr int cols=32, rows=48, across=4, pitch=cols*across, limit=12;
++struct Cone {
++    int mark,foot,x,y,h;
++    unsigned tint;
++    float power,phase;
++};
++Cone conesInView[limit];
++int used=0;
++SDL_Texture *atlas=nullptr;
++bool failed=false,uploaded=false;
++uint32_t pixels[rows*(limit/across)][pitch];
++uint8_t light[limit][rows][cols];
++// The lookup describes a widening shaft in clear air. Blockers and smoke are
++// recomputed per frame. Only five clearance lengths occur in the tile scan.
++struct Slice {
++    uint8_t width,weight[cols],density[cols];
++};
++Slice profiles[7][rows];
++bool built[7]{};
++void profile(int length) {
++    int id=length/15;
++    built[id]=true;
++    for(int j=1;j<=length/2;++j) {
++        auto &s=profiles[id][j];
++        float v=(2*j-1.f)/length,r=6.5f+22.5f*v;
++        s.width=int(std::ceil(r*.5f));
++        for(int i=16-s.width;i<16+s.width;++i) {
++            float offset=2*i-31.f, a=offset/r;
++            // Advect visibility along diverging rays from a short tube.
++            // A small amount of cross-ray diffusion softens the penumbra.
++            s.weight[i]=uint8_t(unit(std::abs(a)*22.5f/length)*255+.5f);
++            float edge=unit((1-std::abs(a))*3.5f);
++            edge=edge*edge*(3-2*edge);
++            float streak=.73f+.16f*pulse(2.7f*a+.14f)+.11f*pulse(5.2f*a-.18f);
++            float fall=(.22f+.36f*square(1-v))*unit(12*v)*unit((1-v)*7);
++            float foot=.14f*square(unit(1-square(a*1.33f)))*unit(1-std::abs(v-.94f)*13);
++            s.density[i]=uint8_t(255*unit(edge*streak*fall+foot)+.5f);
++        }
++    }
++}
++void unavailable_texture() {
++    if(!failed)fprintf(stderr,"Interactive shafts using static fallback: %s\n",SDL_GetError());
++    failed=true;
++}
++bool init() {
++    if(atlas)return true;
++    atlas=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,SDL_TEXTUREACCESS_STREAMING,pitch,rows*(limit/across));
++    if(!atlas || SDL_SetTextureBlendMode(atlas,gpu_light::screen_mode())<0 ||
++       SDL_SetTextureScaleMode(atlas,SDL_ScaleModeLinear)<0) {
++        unavailable_texture();return false;
++    }
++    return true;
++}
++
++// A half-covered cell lets some light through. The floor bit also represents
++// interpolated platforms and moving steps. The high owner bit marks a sprite
++// already highlighted by the upload pass.
++int cover(int x,int y) {
++    // Most of each cone crosses empty air. In the interior two packed
++    // rows of owner IDs and one pair of floor words cover the whole cell.
++    using namespace scene_fx;
++    if(unsigned(x)<W-1 && unsigned(y)<H-1 && (y&31)!=31) {
++        auto floors=contact::floors[x][y>>5]|contact::floors[x+1][y>>5];
++        if(floors&(3u<<(y&31)))return 256;
++        uint32_t a,b;
++        memcpy(&a,owner+y*W+x,sizeof(a));
++        memcpy(&b,owner+(y+1)*W+x,sizeof(b));
++        if(!(a|b))return 0;
++    }
++    int n=0;
++    for(int j=std::max(y,0);j<std::min(y+2,scene_fx::H);++j)
++        for(int i=std::max(x,0);i<std::min(x+2,scene_fx::W);++i) {
++            if(scene_fx::contact::floors[i][j>>5]&(1u<<(j&31)))return 256;
++            unsigned id=scene_fx::owner[j*scene_fx::W+i]&0x7fffu;
++            if(id && id<=unsigned(scene_fx::actors)) {
++                auto kind=scene_fx::bodies[id].kind;
++                if(kind!=scene_fx::Fragment)n+=64;
++            }
++        }
++    return n;
++}
++void trace(int index) {
++    const auto &c=conesInView[index];
++    const int tx=(index%across)*cols,ty=(index/across)*rows;
++    int above[cols],below[cols];
++    std::fill_n(above,cols,256);
++    // An explosion briefly drowns out a nearby shaft. Its own light still
++    // comes from the normal blast pass.
++    float wash=0;
++    for(int k=0;k<scene_fx::nl;++k) {
++        const auto &l=scene_fx::sources[k];
++        if(l.r<95 || l.strength<.04f)continue;
++        float q=unit(1-(square(l.x-c.x)+square(l.y-c.y-c.h*.58f))/(l.r*l.r));
++        if(q>0)wash=std::max(wash,q*l.strength*
++            scene_fx::transmission(c.x,c.y+3,int(l.x),int(l.y)));
++    }
++    const int power=int(unit(c.power*(1-.84f*unit(wash)))*256);
++    int r=(c.tint>>16)&255,g=(c.tint>>8)&255,b=c.tint&255;
++    float drift=pulse(c.phase+clock/128);
++    for(int j=0;j<=c.h/2+1;++j) {
++        auto *row=pixels[ty+j]+tx;
++        std::fill_n(row,cols,0xff000000u);
++        auto *illum=light[index][j];
++        std::fill_n(illum,cols,uint8_t(0));
++        if(!j || j>c.h/2)continue;
++        const auto &s=profiles[c.h/15][j];
++        int y=c.y+(j-1)*2;
++        int wy=scene_fx::tile(y+1+sy,15);
++        const int mid=(c.x+sx)/30;
++        bool side[3]{};
++        for(int a=0;a<3;++a) {
++            // The emitter itself occupies the bottom row of a solid tile.
++            if(wy>(c.y+sy)/15)side[a]=scene_fx::solid(mid+a-1,wy) || scene_fx::covered(mid+a-1,wy);
++        }
++        const int from=16-s.width,to=16+s.width;
++        above[from-1]=above[from];above[to]=above[to-1];
++        for(int i=from;i<to;++i) {
++            int nx=c.x+(i-16)*2;
++            int prev=above[i],near=above[i+(i<16?1:-1)];
++            int pass=(prev*(256-s.weight[i])+near*s.weight[i]+128)>>8;
++            pass=std::clamp(pass+((above[i-1]+above[i+1]-2*prev)*11)/256,0,256);
++            int occlusion=side[nx+1<c.x-15?0:nx+1>=c.x+15?2:1]?256:cover(nx,y);
++            below[i]=(pass*(256-occlusion))>>8;
++            int value=(below[i]*s.density[i]*power+32768)>>16;
++            // Thin moving wisps without a screen-space noise pattern.
++            float w=unit(1-std::abs(float(i)-12-8*drift+.10f*j)*.24f);
++            value+=int(value*w*.16f);
++            illum[i]=uint8_t(value);
++            row[i]=0xff000000u|((r*value>>8)<<16)|((g*value>>8)<<8)|(b*value>>8);
++        }
++        // New edge cells start with the transmission of the nearest ray.
++        below[from-1]=below[from];below[to]=below[to-1];
++        std::copy(below+from-1,below+to+1,above+from-1);
++    }
++}
++// Bilinear intensity at a mote or plume. The centre of texel (16,1) is
++// one game pixel right of the fixture and one below its bottom edge.
++float sample(int n,float x,float y) {
++    const auto &c=conesInView[n];
++    float u=15.5f+(x-c.x)*.5f,v=.5f+(y-c.y)*.5f;
++    if(u<0 || u>=cols-1 || v<0 || v>=c.h/2+1)return 0;
++    int i=int(u),j=int(v);u-=i;v-=j;
++    auto &map=light[n];
++    float a=map[j][i]*(1-u)+map[j][i+1]*u;
++    float b=map[j+1][i]*(1-u)+map[j+1][i+1]*u;
++    return (a*(1-v)+b*v)/255.f;
++}
++void scatter() {
++    for(int i=0;i<count;++i) {
++        auto &q=marks[i];
++        // Lamp motes are tagged at emission. Leave sparks, embers and
++        // projectiles alone even when their artwork uses the same fleck.
++        if(q.shape!=vapor && !q.mote)continue;
++        float x=q.x+q.w*.5f,y=q.y+q.h*.5f;
++        float f=0;
++        for(int j=0;j<used;++j) {
++            const auto &c=conesInView[j];
++            if(std::abs(x-c.x)>32+q.w*.25f || y<c.y-q.h*.25f || y>c.y+c.h+q.h*.25f)continue;
++            float a=sample(j,x,y);
++            if(!q.mote) {
++                a=std::max(a,.7f*sample(j,x-q.w*.24f,y));
++                a=std::max(a,.7f*sample(j,x+q.w*.24f,y-q.h*.18f));
++            }
++            f=std::max(f,a);
++        }
++        if(q.mote) {
++            float bright=.18f+1.05f*unit(f*5);
++            q.r=uint8_t(std::min(255.f,q.r*bright));q.g=uint8_t(std::min(255.f,q.g*bright));
++            q.b=uint8_t(std::min(255.f,q.b*bright));
++            continue;
++        }
++        if(f<=0)continue;
++        // Incoming blue light and the strongest local colored emission.
++        float rr=74*f,gg=141*f,bb=206*f;
++        float best=0;unsigned tint=0;
++        for(int k=0;k<scene_fx::nl;++k) {
++            auto &l=scene_fx::sources[k];
++            if(l.span>0 || l.beam)continue;
++            float hit=std::clamp(x,l.x,l.x+l.width);
++            float t=unit(1-(square(hit-x)+square(l.y-y))/(l.r*l.r))*l.strength;
++            if(t>best && t>.08f) {
++                t*=scene_fx::transmission(int(x),int(y),int(hit),int(l.y));
++                if(t>best){best=t;tint=l.rgb;}
++            }
++        }
++        float glow=unit(best)*.48f;
++        q.r=uint8_t(std::min(255.f,q.r+rr+glow*((tint>>16)&255)));
++        q.g=uint8_t(std::min(255.f,q.g+gg+glow*((tint>>8)&255)));
++        q.b=uint8_t(std::min(255.f,q.b+bb+glow*(tint&255)));
++        q.a=uint8_t(std::min(255.f,q.a*(1+f*.85f)));
++    }
++}
++} // anonymous
++
++void reset(){used=0;uploaded=false;}
++void close(){
++    if(atlas)SDL_DestroyTexture(atlas);
++    atlas=nullptr;failed=false;reset();
++}
++void add(int mark,int x,int y,int h,unsigned tint,float power,int tx,int ty) {
++    if(failed || used>=limit || h<30 || h>90 || h%15 ||
++       y>=scene_fx::H || y+h<=0 || x+32<=0 || x-32>=scene_fx::W)return;
++    int foot=count==mark+2?mark+1:-1;
++    conesInView[used++]={mark,foot,x,y,h,tint,power,(seed(tx,ty)&255)/256.f};
++}
++void prepare() {
++    if(!used || failed || !scene_fx::active || !init())return;
++    for(int n=0;n<used;++n) {
++        int h=conesInView[n].h;
++        if(!built[h/15])profile(h);
++        trace(n);
++    }
++    SDL_Rect box{0,0,std::min(used,across)*cols,((used+across-1)/across)*rows};
++    if(SDL_UpdateTexture(atlas,&box,pixels,pitch*4)<0){unavailable_texture();return;}
++    uploaded=true;scatter();
++}
++void draw(float scaleX,float scaleY) {
++    if(!uploaded)return;
++    for(int n=0;n<used;++n) {
++        const auto &c=conesInView[n];
++        SDL_Rect src{(n%across)*cols,(n/across)*rows,cols,c.h/2+2};
++        SDL_FRect dst{(c.x-32)*scaleX,(c.y-2)*scaleY,64*scaleX,2*src.h*scaleY};
++        if(SDL_RenderCopyF(renderer,atlas,&src,&dst)<0){unavailable_texture();return;}
++        // Leave the original static quads intact until their replacement
++        // has been submitted. Also covers overflow and unavailable textures.
++        marks[c.mark].a=0;
++        if(c.foot>=0)marks[c.foot].a=0;
++    }
++}
++} // atmosphere::beams
+diff --git a/port/spatter_draw.h b/port/spatter_draw.h
+new file mode 100644
+index 0000000..3e3d696
+--- /dev/null
++++ b/port/spatter_draw.h
+@@ -0,0 +1,226 @@
++#pragma once
++// Private to video.cpp. World coordinates and velocities in game ticks.
++// Nothing here changes an object, touches the simulation RNG or enters a save.
++namespace atmosphere::shower {
++namespace {
++constexpr int grains=9,events=8;
++struct Grain {
++    float x,y,vx,vy,life;
++    int hits=0;
++    float impact=-20,ix=0,iy=0;
++    bool still=false,wet=false;
++};
++struct Shower {
++    bool live,cool;
++    int x,y,steps;
++    uint32_t born;
++    float fraction;
++    Grain d[grains];
++};
++Shower showers[events]{};
++Pool liquid[128];
++int spans=0;
++int drawn=0,splashes=0,skips=0,quenched=0;
++constexpr int budget=152;
++
++float age(const Shower &s) {
++    return float(uint16_t(tick-s.born))+gpu_light::fraction-s.fraction;
++}
++bool solid(int x,int y) {
++    return scene_fx::block(scene_fx::tile(x,30),scene_fx::tile(y,15));
++}
++bool surface(int x,int y) {
++    x-=sx;y-=sy;
++    return unsigned(x)<scene_fx::W && unsigned(y)<scene_fx::H &&
++           (scene_fx::contact::floors[x][y>>5]&(1u<<(y&31)));
++}
++void mark(Stamp shape,float x,float y,float w,float h,unsigned rgb,float intensity) {
++    if(drawn>=budget)return;
++    int before=count;
++    put(shape,x-sx,y-sy,w,h,rgb,intensity);
++    drawn+=count-before;
++}
++// A little crown of light followed by two travelling highlights along
++// the surface. Never stretch it past a pool's end.
++void crown(float x,float y,float p,float power,float left,float right) {
++    if(p<0 || p>=1 || x<left || x>=right)return;
++    float f=power*(1-p);
++    mark(pool_light,x,y-1,18+15*p,13,0xff510d,.8f*f);
++    mark(fleck,x,y-1,8-5*p,3,0xffde65,f);
++    for(int dir:{-1,1}) {
++        float xx=x+dir*(3+10*p);
++        float w=std::min(5+4*p,2*std::min(right-xx,xx-left));
++        if(w>1)mark(strip,xx,y+.4f,w,2,0xffad26,.9f*f);
++    }
++}
++void bubble(int x,int y,int left,int right,unsigned k,float t) {
++    // Stable world-space eruptions. Ten ticks of airtime at 0.65 s
++    // gives the largest beads time to separate on a 240p CRT.
++    float launch=7.7f+float(k&7)*.55f;
++    if(t>launch+4 || solid(x,y-6))return;
++    ++splashes;
++    float lift=launch*launch*.222f;
++    // Limit the arc under low ceilings, leaving space for the hot core.
++    int ceiling=scene_fx::tile(y-6,15);
++    for(int row=ceiling-1;row>=ceiling-3;--row)
++        if(scene_fx::block(scene_fx::tile(x,30),row)) {
++            lift=std::min(lift,std::max(0.f,float(y-3-(row+1)*15)));break;
++        }
++    if(lift<5)return;
++    crown(x,y,t/3.f,1,left,right);
++    float drift=((int(k>>8&15)-7.5f)*1.45f);
++    for(int i=0;i<4;++i) {
++        float start=.28f*i;
++        float flight=launch*(1-.139f*i);
++        float u=(t-start)/flight;
++        if(u<0)continue;
++        float delta=i==0?drift:i==1?-12.f:i==2?14.f:-6.f;
++        delta=std::clamp(delta,float(left+1-x),float(right-1-x));
++        float height=lift*square(flight/launch);
++        if(u>=1) {
++            if(i<2)crown(x+delta,y,(t-start-flight)/3.4f,i?.62f:1,left,right);
++            continue;
++        }
++        float X=x+delta*u,Y=y-4*height*u*(1-u);
++        if(Y<y-5 && solid(int(X),int(Y)))continue;
++        float d=i==0?3.6f:i==1?2.55f:1.95f;
++        float v=(8*u-4)*height/flight;
++        float brightness=.84f+.16f*(1-u);
++        if(!i) {
++            mark(pool_light,X,Y,14,13,0xff4e0b,.68f);
++            mark(fleck,X-.18f*delta/flight,Y-.18f*v,d+.6f,d+std::abs(v)*.36f,0xf74107,.9f);
++        }
++        mark(fleck,X,Y,d,d+.1f*std::abs(v),i?0xff9c29:0xffdf71,brightness);
++    }
++}
++void advance(Grain &d,float time) {
++    // The renderer commits only full quarter ticks. Uncommitted time
++    // interpolates the next segment without accumulating frame-rate error.
++    constexpr float dt=.25f,gravity=1.52f;
++    float nx=d.x+dt*d.vx;
++    float ny=d.y+dt*(d.vy+.5f*gravity*dt);
++    d.vy+=gravity*dt;
++    int x=int(std::floor(nx)),y=int(std::floor(ny));
++    int oldY=int(std::floor(d.y));
++    auto hit=[&](float X,float Y) {
++        d.impact=time;d.ix=X;d.iy=Y;
++        ++d.hits;
++    };
++    if(d.vy>0) {
++        for(int i=0;i<spans;++i) {
++            const auto &p=liquid[i];
++            if(x>=p.left && x<p.right && oldY<=p.top+1 && y>=p.top-1) {
++                hit(nx,p.top+3);d.still=d.wet=true;
++                d.life=time+3.4f;return;
++            }
++        }
++    }
++    if(solid(x,oldY)) {
++        d.vx*=-.51f;
++        nx=d.x;x=int(std::floor(nx));
++        hit(nx,d.y);
++    }
++    int floor=-1;
++    if(d.vy>0)for(int row=oldY;row<=y;++row) {
++        if(surface(x,row)){floor=row;break;}
++    }
++    if(floor>=0 || solid(x,y)) {
++        if(floor>=0)ny=floor-.55f;
++        else ny=d.y;
++        hit(nx,ny);
++        d.vy*=-.46f;d.vx*=.72f;
++        d.still=std::abs(d.vy)<1.4f;
++    }
++    if(d.hits>=3)d.still=true;
++    if(d.still)d.life=std::min(d.life,time+1.8f);
++    d.x=nx;d.y=ny;
++}
++void glow(const Grain &d,float t,float remainder,bool cool) {
++    if(d.life<=t)return;
++    unsigned hot=cool?0xa2efff:0xffdb78,warm=cool?0x389bff:0xff6413;
++    float dt=t-d.impact;
++    if(d.wet) {
++        ++quenched;
++        for(int i=0;i<spans;++i) {
++            const auto &p=liquid[i];
++            if(d.ix>=p.left && d.ix<p.right && d.iy==p.top+3) {
++                crown(d.ix,d.iy,dt/3.4f,.82f,p.left,p.right);break;
++            }
++        }
++        return;
++    }
++    if(d.hits)++skips;
++    if(dt<1.5f) {
++        float f=1-dt/1.5f;
++        mark(pool_light,d.ix,d.iy,13,8,warm,.64f*f);
++        mark(fleck,d.ix,d.iy,4,1.6f,hot,f);
++    }
++    if(d.still)return;
++    float X=d.x+remainder*d.vx,Y=d.y+remainder*d.vy;
++    float power=unit((d.life-t)*.32f)*(1-.17f*d.hits);
++    if(std::abs(d.vx)+std::abs(d.vy)>5 && dt>.3f) {
++        mark(fleck,X-d.vx*.27f,Y-d.vy*.27f,1.85f,1.85f,warm,power*.54f);
++        if(!d.hits)mark(fleck,X-d.vx*.14f,Y-d.vy*.14f,2,2,warm,power*.81f);
++    }
++    mark(fleck,X,Y,2.1f,2.1f,d.hits?warm:hot,power);
++}
++} // anonymous
++void clear() {
++    for(auto &s:showers)s.live=false;
++    spans=0;
++}
++void begin() {
++    spans=drawn=splashes=skips=quenched=0;
++    for(auto &s:showers)if(s.live && (age(s)>=24 || age(s)<-.5f))s.live=false;
++}
++void pool(int l,int r,int top) {
++    if(spans<int(std::size(liquid)))liquid[spans++]={l,top,r};
++    if(r-l<8 || top<sy-8 || top>sy+yres+38)return;
++    // A 64-tick cycle divides the level clock wrap exactly. Select a
++    // different drift on each cycle without changing a flight in progress.
++    const int lo=std::max(l+3,sx-22),hi=std::min(r-3,sx+xres+22);
++    for(int j=scene_fx::tile(lo,30);j<=scene_fx::tile(hi,30);++j) {
++        unsigned k=seed(j,top);
++        int x=30*j+8+int((k>>12)&15);
++        if(x<lo || x>=hi)continue;
++        unsigned cycle=(tick+(k&63))&4095;
++        float t=(cycle&63)+gpu_light::fraction;
++        if(t<16)bubble(x,top+4,l,r,mix(k+(cycle>>6)),t);
++    }
++}
++bool emit(int x,int y,float phase,bool cool) {
++    // One emitter per blast centre, with no pointer to the source sprite.
++    // A full pool falls back to the original particles.
++    Shower *slot=nullptr;
++    for(auto &s:showers) {
++        if(s.live && s.x==x && s.y==y && s.cool==cool) {
++            if(phase>=.13f || age(s)<5)return true;
++            slot=&s;break;
++        }
++        if(!s.live && !slot)slot=&s;
++    }
++    if(!slot || phase>=.33f)return false;
++    auto &s=*slot;
++    s={true,cool,x,y,0,tick,gpu_light::fraction,{}};
++    unsigned k=seed(x,y)^mix(tick);
++    for(int i=0;i<grains;++i) {
++        k=mix(k+0x9e3779b9u);
++        float vx=(2.6f+(k&255)*.030f)*(i&1?1:-1);
++        float vy=-2.8f-float(k>>8&255)*.038f;
++        if(i<2)vy=1.f+float(k>>16&7)*.55f;
++        s.d[i]={x+.5f,y+.5f,vx,vy,16.f+float(k>>21&7)};
++    }
++    return true;
++}
++void finish() {
++    for(auto &s:showers)if(s.live) {
++        float t=std::max(0.f,age(s));
++        int end=int(t*4);
++        while(s.steps<end) {
++            float now=++s.steps*.25f;
++            for(auto &d:s.d)if(!d.still && d.life>now)advance(d,now);
++        }
++        for(const auto &d:s.d)glow(d,t,t-s.steps*.25f,s.cool);
++    }
++}
++} // atmosphere::shower

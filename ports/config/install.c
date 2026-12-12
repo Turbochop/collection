@@ -1357,6 +1357,11 @@ static const demo_src DEMOS[] = {
         { "https://www.glexcess.com/songs/outro.mp3",
           "80719b26138588e35798f30267b2d0b462871ec33c905192b00ee47bef991d01", "music/outro.mp3", 790962 },
         { NULL, NULL, NULL, 0 } }, NULL },
+    /* Fetch the upstream Linux release. Only the game's data tree goes on the card. */
+    { "abuse", "https://github.com/metinc/abuse/releases/download/v1.0.9/Abuse-1.0.9-Linux.tar.gz", "github.com",
+      "0dbd72d8bbc2dff61e6cd28ee5bad12646fb9edf5958b388e0c27a6add18982b", "Abuse-1.0.9-Linux/share/abuse", 67271819,
+      { { NULL, NULL, 0 } }, NULL, 0, NULL, NULL, 88468626, 1, NULL,
+      { { NULL, NULL, NULL, 0 } }, NULL },
     /* Eclipse Software's Tyrian 2.1 (1995, freeware since 2004), from the host OpenTyrian's own
      * instructions name (camanis.net). Its folder tyrian21 whole, 106 files: the levels, pictures,
      * music and sounds the engine plays, the DOS programs, the manual and license.doc */
@@ -1439,6 +1444,7 @@ int install_size_mb(const char *game_id)
         { "groundzero", 220 }, { "q3", 480 }, { "teamarena", 340 }, { "openlara", INST_OPENLARA_PC_MB },
         { "duke3d", 50 }, { "doom", 20 }, { "doom2", 20 }, { "plutonia", 25 },
         { "tnt", 25 }, { "hexen", 25 }, { "deathkings", 10 }, { "heretic", 20 }, { "cavestory", 6 }, { "tyrian", 12 },
+        { "abuse", 170 },
 #ifdef PND_OVERLAY
 #include "overlay/install_sizes.inc"
 #endif

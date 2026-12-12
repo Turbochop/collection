@@ -29,5 +29,6 @@ CVS2 Pinedra|cvs2|main
 Ikaruga Pinedra|ikaruga|main
 p_GLExcess|glexcess|run
 p_Super Geometry Dust|super-geometry-dust|run
+p_Abuse|abuse|run
 p_Tyrian|tyrian|run
 p_Voodoo Lights|voodoo-lights|run

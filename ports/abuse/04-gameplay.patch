@@ -1,0 +1,1716 @@
+diff --git a/src/ant.cpp b/src/ant.cpp
+index 8546b64..6aac590 100644
+--- a/src/ant.cpp
++++ b/src/ant.cpp
+@@ -28,7 +28,7 @@
+ #include "clisp.h"
+ #include "dev.h"
+ #include "netcfg.h"
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+
+ enum
+ {
+diff --git a/src/cache.cpp b/src/cache.cpp
+index 7f795a4..2d3185d 100644
+--- a/src/cache.cpp
++++ b/src/cache.cpp
+@@ -19,7 +19,7 @@
+ #include <fcntl.h>
+ #include <string.h>
+
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+
+ #include "common.h"
+
+diff --git a/src/cop.cpp b/src/cop.cpp
+index daff97d..fcaa7cb 100644
+--- a/src/cop.cpp
++++ b/src/cop.cpp
+@@ -25,10 +25,14 @@
+ #include "clisp.h"
+ #include "ant.h"
+ #include "cop.h"
++#include "continue_input.h"
++#include "gpu_light.h"
++#include "ladder_armor.h"
++#include "sdlport/joy.h"
+ #include "dev.h"
+ #include "netcfg.h"
+ #include "nfserver.h"
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+
+ enum
+ {
+@@ -469,6 +473,14 @@ void *player_rocket_ufun(void *args)
+
+ static int player_move(game_object *o, int xm, int ym, int but)
+ {
++    // Old saves may carry fractional gravity past a ladder dismount.
++    // Clear only the remainder on a grounded player with no vertical motion.
++    if (!o->gravity() && !o->yvel() && !o->yacel() && o->fyacel() &&
++        (o->state == stopped || o->state == running))
++    {
++        o->set_fyvel(0);
++        o->set_fyacel(0);
++    }
+     if (!o->lvars[in_climbing_area])
+     {
+         if (o->state == S_climbing)
+@@ -493,6 +505,8 @@ static void undo_special_power(game_object *o)
+     }
+     break;
+     case FAST_POWER: {
++        if (view *player = o->controller())
++            player->turbo_trail.ready = false;
+         o->lvars[used_special_power] = 0;
+     }
+     break;
+@@ -535,7 +549,14 @@ static void do_special_power(game_object *o, int xm, int ym, int but, game_objec
+         o->lvars[in_climbing_area] = in;
+
+         o->lvars[last2_x] = o->x;
+-        o->lvars[last2_x] = o->y;
++        o->lvars[last2_y] = o->y;
++        if (view *player = o->controller())
++        {
++            player->ladder_mid_state = o->state;
++            player->ladder_mid_frame = o->current_frame;
++            player->turbo_trail.record(current_level->tick_counter(),
++                {o->lvars[last1_x], o->lvars[last1_y]}, {o->x, o->y});
++        }
+     }
+     break;
+     case SNEAKY_POWER: {
+@@ -561,6 +582,8 @@ static int climb_off_handler(game_object *o)
+         o->controller()->pan_y_last += 28 - 4;
+         o->controller()->pan_y += 28;
+         o->controller()->m_lastpos.y -= 28;
++        o->stop();
++        o->set_gravity(0);
+         o->set_state(stopped);
+     }
+     return 0;
+@@ -596,24 +619,7 @@ static int climb_handler(game_object *o, int xm, int ym, int but)
+         {
+             if (ym > 0) // going down
+             {
+-
+-                if (o->current_frame == 0)
+-                    o->current_frame = 9;
+-                o->current_frame--;
+-
+-                /*    if (o->lvars[special_power]==FAST_POWER)
+-    {
+-      int32_t xv=0,yv=4;
+-      o->try_move(o->x,o->y,xv,yv,1);
+-      if (yv==4)
+-        o->y+=3;
+-      else
+-      {
+-        o->set_gravity(1);
+-          o->set_state(run_jump_fall);
+-      }
+-    }
+-    else */
++                o->current_frame = o->current_frame ? o->current_frame - 1 : o->total_frames() - 1;
+                 o->y += 3;
+             }
+             else if (ym < 0)
+@@ -647,6 +653,8 @@ static int climb_handler(game_object *o, int xm, int ym, int but)
+         else if (ym > 0 && yd < 10)
+         {
+             // Start climbing down the ladder.
++            o->stop();
++            o->set_gravity(0);
+             o->y += 28;
+             o->last_y = o->y;
+             o->controller()->pan_y_last -= 28;
+@@ -658,10 +666,7 @@ static int climb_handler(game_object *o, int xm, int ym, int but)
+         {
+             o->set_state((character_state)S_climbing);
+             o->set_gravity(0);
+-            o->set_xvel(0);
+-            o->set_yvel(0);
+-            o->set_xacel(0);
+-            o->set_yacel(0);
++            o->stop(); // Includes the fractional velocity and acceleration.
+             return 0;
+         }
+         else
+@@ -711,7 +716,7 @@ void *cop_mover(int xm, int ym, int but)
+         {
+             if (o->hp() == 0)
+             {
+-                o->set_aistate(2); // go to deing state
++                o->set_aistate(2); // Wait for release before accepting continue.
+                 o->set_state(dead);
+             }
+             else
+@@ -747,13 +752,22 @@ void *cop_mover(int xm, int ym, int but)
+                 }
+             }
+         }
+-        else if (o->aistate() == 3)
++        else if (o->aistate() == 2 || o->aistate() == 3)
+         {
++            view *player = o->controller();
+             const bool coop_spectator = main_net_cfg && main_net_cfg->game_mode == net_configuration::COOP;
+-
++            const auto input = continue_input(o->aistate(), but, player && player->key_down(JK_SPACE),
++                                             player && player->key_down(JK_ENTER));
++            if (o->aistate() == 2)
++            {
++                if (coop_spectator || !player || input == ContinueInput::Arm)
++                    o->set_aistate(3);
++                else if (player->local_player())
++                    the_game->show_help("Release buttons to continue.");
++            }
+             // Co-op players stay dead and use their local view to spectate a
+             // surviving teammate. Other game modes retain their old restart.
+-            if (coop_spectator)
++            else if (coop_spectator)
+             {
+                 const bool team_is_dead = all_coop_players_dead();
+                 const bool local_player = o->controller() && o->controller()->local_player();
+@@ -766,16 +780,19 @@ void *cop_mover(int xm, int ym, int but)
+                 else if (!team_is_dead && local_player && !o->controller()->spectating())
+                     the_game->show_help(symbol_str("space_spectate"));
+             }
+-            else if ((!o->controller() || but || o->controller()->key_down(JK_SPACE) ||
+-                      o->controller()->key_down(JK_ENTER)))
++            else if (!player || input == ContinueInput::Restart)
+             {
+                 // call the user function to reset the player
+                 ((LSymbol *)l_restart_player)->EvalFunction(NULL);
+-                o->controller()->reset_player();
++                if (player)
++                    player->reset_player();
+                 o->set_aistate(0);
+             }
+-            else if (o->controller() && o->controller()->local_player())
+-                the_game->show_help(symbol_str("space_cont"));
++            else if (player->local_player())
++            {
++                const auto prompt = joy_continue_hint();
++                the_game->show_help(prompt.empty() ? symbol_str("space_cont") : prompt.c_str());
++            }
+         }
+         else
+             o->set_aistate(o->aistate() + 1);
+@@ -900,6 +917,54 @@ void *top_draw()
+     return NULL;
+ }
+
++static void draw_turbo_trail(game_object *o)
++{
++    view *player = o->controller();
++    if (!player || !o->lvars[used_special_power] || !player->turbo_trail.ready)
++        return;
++
++    // Let the game's original Lisp routine draw the two body layers at
++    // its original fade levels. Only substitute coordinates during drawing.
++    auto trail = player->rendered_trail();
++    if (gpu_light::tail && o->total_objects())
++    {
++        auto p = player->turbo_trail.tail(gpu_light::fraction);
++        if (p.x != trail.far.x || p.y != trail.far.y)
++        {
++            // A 3/16 opacity silhouette behind the stock 6/16 and 11/16 pair.
++            // Draw directly to avoid a third Lisp invocation or an extra HUD icon.
++            auto ghost = [](game_object *sprite, int x, int y) {
++                int oldx = sprite->x, oldy = sprite->y;
++                sprite->x = x; sprite->y = y;
++                sprite->draw_trans(13, 16);
++                sprite->x = oldx; sprite->y = oldy;
++            };
++            ghost(o, p.x, p.y);
++            if (o->state == stopped || o->state == running || o->state == run_jump ||
++                o->state == run_jump_fall || o->state == end_run_jump)
++                ghost(o->get_object(0), p.x, p.y + 29 - o->picture()->Size().y);
++        }
++    }
++    auto swap_positions = [&] {
++        std::swap(o->lvars[last1_x], trail.far.x);
++        std::swap(o->lvars[last1_y], trail.far.y);
++        std::swap(o->lvars[last2_x], trail.near.x);
++        std::swap(o->lvars[last2_y], trail.near.y);
++    };
++    swap_positions();
++    ((LSymbol *)l_draw_fast)->EvalFunction(NULL);
++    swap_positions();
++}
++
++static void draw_upgrade_icon(view *player, int id)
++{
++    if (!player || !player->local_player())
++        return;
++    image *sprite = cache.img(id);
++    const int left = player->m_bb.x - 20 - sprite->Size().x;
++    main_screen->PutImage(sprite, ivec2(left, player->m_aa.y + 5), 1);
++}
++
+ void *bottom_draw()
+ {
+     game_object *o = current_object;
+@@ -970,13 +1035,27 @@ void *bottom_draw()
+
+         case HEALTH_POWER: {
+             player_draw(just_fired, o->get_tint());
+-            if (o->controller() && o->controller()->local_player())
+-                main_screen->PutImage(cache.img(S_health_image),
+-                                      ivec2(o->controller()->m_bb.x - 20, o->controller()->m_aa.y + 5), 1);
++            draw_upgrade_icon(o->controller(), S_health_image);
+         }
+         break;
+         case FAST_POWER: {
+-            ((LSymbol *)l_draw_fast)->EvalFunction(NULL);
++            if (view *player = o->controller(); player &&
++                (o->state == S_climbing || o->state == S_climb_off || o->state == S_climb_on))
++            {
++                const short frame = o->current_frame;
++                if (o->lvars[used_special_power])
++                    o->current_frame = player->ladder_pose(o->state, frame);
++                const int pose = o->state == S_climbing ? o->current_frame :
++                    10 + (o->state == S_climb_on ? 7 - o->current_frame : o->current_frame);
++                player->ladder_visual = ladder_armor::sprite(o->current_figure(), pose, o->direction);
++                draw_turbo_trail(o);
++                player_draw(just_fired, o->get_tint());
++                player->ladder_visual = nullptr;
++                o->current_frame = frame;
++                draw_upgrade_icon(player, S_fast_image);
++                break;
++            }
++            draw_turbo_trail(o);
+             int old_state = o->state;
+             switch (o->state)
+             {
+@@ -1004,9 +1083,7 @@ void *bottom_draw()
+
+             player_draw(just_fired, o->get_tint());
+             o->state = (character_state)old_state;
+-            if (o->controller() && o->controller()->local_player())
+-                main_screen->PutImage(cache.img(S_fast_image),
+-                                      ivec2(o->controller()->m_bb.x - 20, o->controller()->m_aa.y + 5), 1);
++            draw_upgrade_icon(o->controller(), S_fast_image);
+         }
+         break;
+         case FLY_POWER: {
+@@ -1038,9 +1115,7 @@ void *bottom_draw()
+             player_draw(just_fired, o->get_tint());
+             o->state = (character_state)old_state;
+
+-            if (o->controller() && o->controller()->local_player())
+-                main_screen->PutImage(cache.img(S_fly_image),
+-                                      ivec2(o->controller()->m_bb.x - 20, o->controller()->m_aa.y + 5), 1);
++            draw_upgrade_icon(o->controller(), S_fly_image);
+         }
+         break;
+         case SNEAKY_POWER: {
+@@ -1051,9 +1126,7 @@ void *bottom_draw()
+             else
+                 o->draw_predator();
+
+-            if (o->controller() && o->controller()->local_player())
+-                main_screen->PutImage(cache.img(S_sneaky_image),
+-                                      ivec2(o->controller()->m_bb.x - 20, o->controller()->m_aa.y + 5), 1);
++            draw_upgrade_icon(o->controller(), S_sneaky_image);
+         }
+         break;
+         }
+diff --git a/src/demo.cpp b/src/demo.cpp
+index 7764da3..9b93d3e 100644
+--- a/src/demo.cpp
++++ b/src/demo.cpp
+@@ -34,6 +34,7 @@
+ #include "nfserver.h"
+ #include "netcfg.h"
+ #include "file_utils.h"
++#include "pad_ui.h"
+
+ demo_manager demo_man;
+ ivec2 last_demo_mpos;
+@@ -45,7 +46,8 @@ void get_event(Event &ev)
+     wm->get_event(ev);
+     if (demo_man.state == demo_manager::PLAYING)
+     {
+-        if (ev.type == EV_KEY && ev.key == JK_ESC)
++        if ((ev.type == EV_KEY && ev.key == JK_ESC) ||
++            (pad_ui::attract && ev.type == EV_MESSAGE && ev.message.id == pad_ui::skip_scene))
+         {
+             demo_man.set_state(demo_manager::NORMAL);
+             ev.type = EV_SPURIOUS;
+@@ -316,6 +318,20 @@ void demo_manager::do_inputs()
+     }
+     break;
+     case PLAYING: {
++        // Old input recordings can diverge from today's simulation. End an
++        // unattended preview before a continue prompt or a walk on the map
++        // boundary. Manual replays still run through every recorded input.
++        if (pad_ui::attract && current_level && player_list && player_list->m_focus)
++        {
++            auto *nick = player_list->m_focus;
++            const int floor = current_level->foreground_height() * the_game->ftile_height() - 1;
++            if (nick->hp() <= 0 || nick->y >= floor)
++            {
++                fprintf(stderr,"Attract: ending at %s\n",nick->hp() <= 0 ? "death" : "map edge");
++                set_state(NORMAL);
++                return;
++            }
++        }
+         uint8_t buf[PACKET_MAX_SIZE + 1];
+         int size;
+         if (get_packet(buf, size)) // get starting inputs
+@@ -480,8 +496,8 @@ int demo_manager::start_playing(char const *filename)
+     // Snapshot loading recalculates the local viewport, so select the recorded
+     // player before loading it (a client recording need not follow player 0).
+     state = PLAYING;
+-    the_game->load_level(tname.c_str());
+     initial_difficulty = l_difficulty->GetValue();
++    the_game->load_level(tname.c_str());
+
+     switch (diff)
+     {
+@@ -544,6 +560,13 @@ int demo_manager::set_state(demo_state new_state, char const *filename)
+         // Playback has ended before we return to the menu.  Game::set_state()
+         // uses this state to choose the cursor, and PLAYING selects a blank one.
+         state = NORMAL;
++        if (pad_ui::attract)
++        {
++            pad_ui::attract = false;
++            // Bundled demos leave the title score playing. Keep its position
++            // across the menu transition instead of restarting the opening hit.
++            fprintf(stderr,"Attract: returned to title\n");
++        }
+         the_game->set_state(MENU_STATE);
+         wm->PushMessage(ID_NULL);
+
+diff --git a/src/game.cpp b/src/game.cpp
+index d453db5..f1d8795 100644
+--- a/src/game.cpp
++++ b/src/game.cpp
+@@ -16,11 +16,10 @@
+
+ #include <algorithm>
+ #include <filesystem>
+-#include <SDL3/SDL_clipboard.h>
+-#include <SDL3/SDL_stdinc.h>
+-#include <SDL3/SDL_main.h>
++#include "config.h"
+
+ #include "common.h"
++#include "crt.h"
+
+ #ifdef WIN32
+ #include <winsock2.h>
+@@ -38,7 +37,7 @@
+
+ #ifdef __APPLE__
+ // SDL for OSX needs to override main()
+-#include <SDL3/SDL.h>
++#include "config.h"
+ #endif
+
+ #include "common.h"
+@@ -46,7 +45,13 @@
+ #include "sdlport/joy.h"
+
+ #include "dev.h"
++#include "pad_ui.h"
+ #include "game.h"
++#include "gpu_light.h"
++#include "atmosphere.h"
++#include "phase2b.h"
++#include "enhancement_options.h"
++#include "perf_recorder.h"
+
+ #include "id.h"
+ #include "timing.h"
+@@ -82,7 +87,7 @@
+
+ //AR
+ #include "sdlport/setup.h"
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+ //
+
+ extern CrcManager *net_crcs;
+@@ -460,6 +465,7 @@ void Game::set_state(int new_state)
+ {
+     if (new_state != state)
+     {
++        flight::reset();
+         fps_frame_count = 0;
+         fps = 0;
+     }
+@@ -486,7 +492,20 @@ void Game::set_state(int new_state)
+         last_demo_mbut = 0;
+         multiplayer_menu_last_resend = SDL_GetTicks();
+     }
+-    reset_keymap(); // we think all the keys are up right now
++    if ((state == RUN_STATE && new_state == PAUSE_STATE) ||
++        (state == PAUSE_STATE && new_state == RUN_STATE))
++    {
++        // Clear game input but retain physical source ownership until key-up.
++        // Otherwise a held Start/Enter looks like a new press on the next poll.
++        memset(keymap, 0, sizeof(keymap));
++        for (view *v = first_view; v; v = v->next)
++            if (v->local_player())
++                v->reset_keymap();
++        pending_input_events.clear();
++        last_demo_mbut = 0;
++    }
++    else
++        reset_keymap();
+
+     if (playing_state(new_state) && !playing_state(state))
+     {
+@@ -546,7 +565,7 @@ void Game::set_state(int new_state)
+         wm->SetMouseShape(blank, ivec2(0));
+     }
+     else if (playing_state(state) && !(dev & EDIT_MODE))
+-        wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(8));
++        wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(8), true);
+     else
+         wm->SetMouseShape(cache.img(c_normal)->copy(), ivec2(1));
+
+@@ -563,6 +582,8 @@ void Game::set_state(int new_state)
+
+     if (dev_cont)
+         dev_cont->set_state(new_state);
++    if (state == PAUSE_STATE && old_state != PAUSE_STATE)
++        present_game_notice("Postponed...");
+ }
+
+ void Game::menu_select(Event &ev)
+@@ -989,6 +1010,9 @@ void Game::reconcile_coop_players(const std::vector<coop_connected_player> &conn
+
+ void Game::load_level(char const *name)
+ {
++    scene_fx::reset();
++    atmosphere::reset_tracks();
++    flight::reset();
+     fps_frame_count = 0;
+     fps = 0;
+     const bool loading_coop_checkpoint = is_coop_checkpoint_path(name);
+@@ -1030,7 +1054,16 @@ void Game::load_level(char const *name)
+
+     base->current_tick = (current_level->tick_counter() & 0xff);
+
+-    current_level->level_loaded_notify();
++    // This notification selects a new level track, including a fallback
++    // for replay filenames. Idle previews belong to the title music loop.
++    if (!pad_ui::attract)
++        current_level->level_loaded_notify();
++
++    for (view *player = player_list; player; player = player->next)
++    {
++        player->controller_aim_state = {};
++        player->turbo_trail = {};
++    }
+
+     // Damage flashes are transient presentation state.  Do not carry either
+     // the currently loaded tinted palette or saved ramp values into a newly
+@@ -1090,7 +1123,11 @@ bool Game::set_editor_mode(bool enabled)
+     if (!resize_framebuffer(width, height))
+         return false;
+
+-    wm->SetMousePos(wm->GetMousePos());
++    pad_ui::mode(enabled);
++    reset_input_sources();
++    settings.ctr_aim_x=settings.ctr_aim_y=0;
++    last_demo_mbut=0;
++    wm->SetMousePos(enabled?ivec2(xres/2,yres/2):wm->GetMousePos());
+     pal->load();
+
+     if (enabled)
+@@ -1112,6 +1149,7 @@ bool Game::set_editor_mode(bool enabled)
+     }
+     else
+     {
++        dev_cont->stop_editing();
+         toggle_edit_mode();
+         start_edit = 0;
+         disable_autolight = 0;
+@@ -1199,6 +1237,15 @@ void Game::dev_scroll()
+     need_delay = 0;
+     if (dev)
+     {
++        if(pad_ui::editor && pad_ui::pointer) {
++            // Arrow-key emulation would also resize selected lights.
++            if(!pad_ui::question && !wm->m_grab && wm->state==WindowManager::inputing) {
++                auto &d=pad_ui::directions;
++                int dx=int(d[3])-int(d[2]),dy=int(d[1])-int(d[0]);
++                if(dx || dy){need_delay=1;pan_editor_view(dx*12,dy*12);}
++            }
++            return;
++        }
+         int xmargin, ymargin;
+         if (xres > 400)
+         {
+@@ -1273,47 +1320,31 @@ static void post_render()
+     }
+ }
+
+-void controller_aim(view *v)
++static void controller_aim(view *v)
+ {
+-    static Uint64 last_update = SDL_GetTicksNS();
+-    static float aimx = 0, aimy = 0;
+-    const Uint64 now = SDL_GetTicksNS();
+-    const float elapsed = std::min(static_cast<float>(now - last_update) / 1000000000.0f, 0.1f);
+-    last_update = now;
+-
+-    if (!settings.gamepad_enabled || (chat && chat->showing()) || v->spectating())
++    if (!v->local_player())
+         return;
+
+-    const float input_x = settings.ctr_aim_x;
+-    const float input_y = settings.ctr_aim_invert_y ? -settings.ctr_aim_y : settings.ctr_aim_y;
+-    const float magnitude = ::hypot(input_x, input_y);
+-    if (magnitude > settings.ctr_rst_dz)
++    auto &aim = v->controller_aim_state;
++    const bool mouse_active = take_mouse_aim_activity() || last_demo_mbut != 0;
++    if (!settings.gamepad_enabled || !v->m_focus || v->m_focus->hp() <= 0 ||
++        the_game->state != RUN_STATE || (chat && chat->showing()) || v->spectating() ||
++        demo_man.current_state() == demo_manager::PLAYING)
+     {
+-        const float usable_range = 32767.0f - settings.ctr_rst_dz;
+-        const float strength = (std::min(magnitude, 32767.0f) - settings.ctr_rst_dz) / usable_range;
+-        const float distance = settings.ctr_rst_s * strength * elapsed * 60.0f;
+-        if (aimx == 0 && aimy == 0)
+-        {
+-            aimx = input_x / magnitude * 10;
+-            aimy = input_y / magnitude * 10;
+-        }
+-        else
+-        {
+-            aimx += input_x / magnitude * distance;
+-            aimy += input_y / magnitude * distance;
+-        }
+-
+-        const float angle = atan2(aimy, aimx);
++        aim = {};
++        return;
++    }
+
+-        // Set position of real crosshair (-13 moves center to chest area)
+-        wm->SetMousePos(ivec2(v->m_focus->x - v->xoff() + cos(angle) * settings.ctr_cd + settings.ctr_aim_correctx,
+-                              v->m_focus->y - v->yoff() + sin(angle) * settings.ctr_cd - 13));
++    const float stick_y = settings.ctr_aim_invert_y ? -settings.ctr_aim_y : settings.ctr_aim_y;
++    if (!aim.update(SDL_GetTicksNS(), settings.ctr_aim_x, stick_y, settings.ctr_rst_dz,
++                    settings.ctr_rst_s, joy_travel_x(), settings.ctr_auto_face_delay_ms, mouse_active))
++        return;
+
+-        // Keep the virtual crosshair on a fixed-radius circle. Sensitivity
+-        // controls how quickly the input rotates it, independent of frame rate.
+-        aimx = cos(angle) * 10;
+-        aimy = sin(angle) * 10;
+-    }
++    // Keep the simulation pointer synchronized even if SDL skips a warp event.
++    const ivec2 target(v->m_focus->x - v->xoff() + aim.x * settings.ctr_cd + settings.ctr_aim_correctx,
++                       v->m_focus->y - v->yoff() + aim.y * settings.ctr_cd - aim.aim_height());
++    wm->SetGamepadAim(target);
++    last_demo_mpos = wm->GetMousePos();
+ }
+
+ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+@@ -1380,6 +1411,7 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+     if (dev & DRAW_PEOPLE_LAYER && interpolate)
+     {
+         float ratio = static_cast<float>(elapsedMsFixed) / static_cast<float>(settings.physics_update);
++        gpu_light::fraction = std::clamp(ratio,0.f,1.f);
+         current_level->interpolate_object_positions(ratio);
+         the_game->UpdateViews(ratio);
+         controller_aim(v);
+@@ -1387,12 +1419,22 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+
+     int32_t xoff = v->xoff();
+     int32_t yoff = v->yoff();
++    if(!small_render && xoff>0 && scene_fx::offset() && gpu_light::available())xoff+=scene_fx::offset();
+
+     //  if(xoff > max_xoff) xoff = max_xoff;
+     //  if(yoff > max_yoff) yoff = max_yoff;
+
+     current_vxadd = xoff - v->m_aa.x;
+     current_vyadd = yoff - v->m_aa.y;
++    if (!small_render && (dev & DRAW_LIGHTS))
++    {
++        atmosphere::start(current_vxadd,current_vyadd,current_level->tick_counter(),gpu_light::fraction);
++        scene_fx::begin();
++        if(scene_fx::active && v->m_focus){
++            auto *p=v->m_focus;
++            scene_fx::wake(p->x,p->y,p->xvel(),p->yvel());
++        }
++    }
+
+     main_screen->SetClip(v->m_aa, v->m_bb + ivec2(1));
+
+@@ -1431,6 +1473,8 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+                 bt = get_bg(tile);
+
+                 main_screen->PutImage(bt->im, ivec2(draw_x, draw_y));
++                if(scene_fx::active && scene_fx::config.background && xinc==60 && yinc==30)
++                    scene_fx::backdrop(draw_x,draw_y,tile);
+                 //        if(!(dev & EDIT_MODE) && bt->next)
+                 //      current_level->put_bg(x, y, bt->next);
+             }
+@@ -1541,6 +1585,109 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+         {
+
+             int fg_h = current_level->foreground_height(), fg_w = current_level->foreground_width();
++            // Include sources outside the viewport while their shafts or
++            // drifting steam are visible. Never mark those tiles as seen.
++            if (atmosphere::active && fw==30 && fh==15)
++            {
++                if(scene_fx::active && (scene_fx::config.geometry || scene_fx::config.shadows() || scene_fx::config.reflective() || scene_fx::config.reactions() || atmosphere::options.heat || atmosphere::options.spatter)) {
++                    // Tile collision data is immutable. The local occupancy grid
++                    // is rebuilt so moving platforms and broken walls update.
++                    static int8_t blocking[16384]{};
++                    for(int ty=std::max(0,y1-8);ty<=std::min(fg_h-1,y2+8);++ty) {
++                        auto row=current_level->get_fgline(ty);
++                        for(int tx=std::max(0,x1-4);tx<=std::min(fg_w-1,x2+4);++tx) {
++                            int id=fgvalue(row[tx]);
++                            if(scene_fx::config.background && tx>=x1 && tx<=x2 && ty>=y1 && ty<=y2 &&
++                               !above_tile(row[tx]))scene_fx::scenery(tx,ty,id);
++                            if(!id || id==113)continue;
++                            if(!blocking[id]) {
++                                auto *fg=get_fg(id);
++                                blocking[id]=(id==28 || fg->points->tot>1)?1:-1;
++                                if(blocking[id]>0)
++                                    scene_fx::wall_mask(id,fg->im,fg->points->data,fg->points->tot);
++                            }
++                            if(blocking[id]<=0)continue;
++                            scene_fx::wall(tx,ty,id,above_tile(row[tx]));
++                            if(scene_fx::config.wallReflections && tx>=x1 && tx<=x2 && ty>=y1 && ty<=y2 &&
++                               !above_tile(row[tx]))
++                                scene_fx::wall_edges(tx,ty,id,tx>0 && !above_tile(row[tx-1]),
++                                                     tx+1<fg_w && !above_tile(row[tx+1]));
++                            if(scene_fx::config.reflections && tx>=x1 && tx<=x2 && ty>=y1-1 && ty<=y2+1 &&
++                               !above_tile(row[tx]) && ty) {
++                                const auto above=current_level->get_fgline(ty-1)[tx];
++                                if(!above_tile(above) && blocking[fgvalue(above)]<=0) {
++                                    const auto below=ty+1<fg_h?current_level->get_fgline(ty+1)[tx]:0;
++                                    scene_fx::deck(tx,ty,id,fgvalue(above),above_tile(below)?0:fgvalue(below));
++                                }
++                            }
++                            if((scene_fx::config.shadows() || atmosphere::options.spatter) && tx>=x1 && tx<=x2 && ty>=y1-1 && ty<=y2) {
++                                // The previous row has already populated blocking[].
++                                // Interior wall seams are not walkable surfaces.
++                                if(ty && blocking[fgvalue(current_level->get_fgline(ty-1)[tx])]>0)continue;
++                                auto *p=get_fg(id)->points;
++                                scene_fx::surface(tx*fw-current_vxadd,ty*fh-current_vyadd,p->data,p->tot);
++                            }
++                        }
++                    }
++                }
++                // Hidden walls are sprites over ordinary fixtures. Include offscreen
++                // blockers within the light margin without activating any object.
++                // Test the actual current picture, including reversed and large pieces.
++                for(auto *b=current_level->first_object();b;b=b->next) {
++                    if(b->x<current_vxadd-220 || b->x>current_vxadd+xres+220 ||
++                       b->y<current_vyadd-150 || b->y>current_vyadd+yres+200 || !b->can_block())continue;
++                    const char *name=object_names[b->otype];
++                    if(!name || (strncmp(name,"HIDDEN_WALL",11) && strncmp(name,"HIDDEN_RAMP",11)))continue;
++                    int32_t left,top,right,bottom;
++                    b->picture_space(left,top,right,bottom);
++                    scene_fx::cover(left,top,right,bottom);
++                }
++                // Tile 113 represents a continuous bank of vertical tubes.
++                // Find each visible run once, with one extra tile at each end
++                // for light spill. Read map values without changing exploration.
++                if (atmosphere::options.lights || atmosphere::options.surfaces)
++                {
++                    const int margin=scene_fx::active?6:1;
++                    const int first=std::max(0,y1-margin), last=std::min(fg_h-1,y2+margin);
++                    const int side=scene_fx::active?3:1;
++                    for(int tx=std::max(0,x1-side);tx<=std::min(fg_w-1,x2+side);++tx)
++                    {
++                        const auto tube=[&](int ty) {
++                            const auto tile=current_level->get_fgline(ty)[tx];
++                            return !above_tile(tile) && fgvalue(tile)==113 && !scene_fx::covered(tx,ty);
++                        };
++                        for(int ty=first;ty<=last;)
++                        {
++                            if(!tube(ty)){++ty;continue;}
++                            int top=ty;
++                            while(top>0 && tube(top-1))--top;
++                            do {++ty;} while(ty<fg_h && tube(ty));
++                            atmosphere::column(tx,top,ty);
++                        }
++                    }
++                }
++                const int spill=scene_fx::active?3:2;
++                for (int ty=std::max(0,y1-7);ty<=std::min(fg_h-1,y2+(scene_fx::active?6:3));++ty)
++                {
++                    auto row=current_level->get_fgline(ty);
++                    for (int tx=std::max(0,x1-spill);tx<=std::min(fg_w-1,x2+spill);++tx)
++                    {
++                        const int id=fgvalue(row[tx]);
++                        if(id<67 || above_tile(row[tx]) || scene_fx::covered(tx,ty))continue;
++                        int clearance=0;
++                        if(id==161 || id==410 || (id==67 && (tx+3*ty)%6==1))
++                        {
++                            for(int j=ty+1;j<fg_h && j<=ty+6;++j) {
++                                int below=fgvalue(current_level->get_fgline(j)[tx]);
++                                if(scene_fx::solid(tx,j) || scene_fx::covered(tx,j) || below==28 || below==26 || below==47 || below==67 ||
++                                   (below>=10 && below<=13))break;
++                                clearance+=fh;
++                            }
++                        }
++                        atmosphere::fixture(id,tx,ty,tx*fw-current_vxadd,ty*fh-current_vyadd,clearance);
++                    }
++                }
++            }
+
+             for (y = y1, draw_y = yo; y <= y2; y++, draw_y += yinc)
+             {
+@@ -1563,7 +1710,6 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+                             if (fort_num != BLACK)
+                             {
+                                 get_fg(fort_num)->im->PutImage(main_screen, ivec2(draw_x, draw_y));
+-
+                                 if (!(dev & EDIT_MODE))
+                                     *cl |= 0x8000; // mark as has - been - seen
+                             }
+@@ -1574,10 +1720,17 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+         }
+     }
+
++    if(scene_fx::active && scene_fx::config.scorch)scene_fx::stain(main_screen,white_light);
++    if(scene_fx::active && scene_fx::config.background)scene_fx::capture_scenery(main_screen);
++    scene_fx::capture_decks(main_screen);
++    heat::capture(main_screen);
+     int32_t ro = rand_on;
+     if (dev & DRAW_PEOPLE_LAYER)
+     {
+-        current_level->draw_objects(v);
++        {
++            flight::Timer measure_sprites(flight::f.sprites);
++            current_level->draw_objects(v);
++        }
+         if (interpolate)
+         {
+             current_level->restore_object_positions();
+@@ -1679,6 +1832,9 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+             {
+                 main_screen->dirt_on();
+                 //AR enable light in higher resolutions
++                scene_fx::finish(main_screen);
++                heat::seal(main_screen);
++                flight::Timer measure_light(flight::f.light);
+                 light_screen(main_screen, xoff, yoff, white_light, v->ambient);
+                 /*if(xres * yres <= 64000)
+           light_screen(main_screen, xoff, yoff, white_light, v->ambient);
+@@ -1721,8 +1877,8 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+                 color = 2 + (int)(29.0f * (fade_ratio));
+             }
+
+-            ivec2 aa = v->m_aa;
+-            ivec2 bb(v->m_bb.x, v->m_aa.y + wm->font()->Size().y + 10);
++            ivec2 aa = v->m_aa + ivec2(crt_inset(xres), crt_inset(yres));
++            ivec2 bb(v->m_bb.x - crt_inset(xres), aa.y + wm->font()->Size().y + 10);
+
+             // Draw a darkened area.
+             remap_area(main_screen, aa.x, aa.y, bb.x, bb.y, white_light + 40 * 256);
+@@ -1733,6 +1889,9 @@ void Game::draw_map(view *v, bool interpolate, uint32_t elapsedMsFixed)
+
+             // Draw the text.
+             wm->font()->PutString(main_screen, aa + ivec2(5), help_text, color);
++            // Transient help is an overlay. Keep the world pass running and
++            // restore the entire box, even pixels that kept their palette index.
++            gpu_light::protect_panel(main_screen, aa.x, aa.y, bb.x-aa.x+1, bb.y-aa.y+1);
+         }
+     }
+
+@@ -1796,6 +1955,21 @@ extern int start_doubled;
+  * @param im    Optional image to display during the fade
+  * @param steps Number of steps in the fade
+  */
++// Only the opening sequence owns skip input. Other game fades keep their timing.
++static bool opening_skipped = false;
++static bool poll_opening()
++{
++    if (!pad_ui::intro) return false;
++    Event ev;
++    while (wm->IsPending())
++    {
++        wm->Get(ev);
++        if (ev.type == EV_QUIT || (ev.type == EV_MESSAGE && ev.message.id == pad_ui::skip_scene))
++            opening_skipped = true;
++    }
++    return opening_skipped || application_quit_requested();
++}
++
+ template <int N> static void Fade(image *im, int steps)
+ {
+     const Uint32 duration = 25;
+@@ -1816,7 +1990,7 @@ template <int N> static void Fade(image *im, int steps)
+     {
+         Uint64 elapsed = (SDL_GetTicks() - start_ms);
+
+-        if (elapsed >= duration * steps)
++        if (poll_opening() || elapsed >= duration * steps)
+             break;
+
+         int i = static_cast<int>(elapsed / duration);
+@@ -1887,12 +2061,15 @@ void do_title()
+     wm->SetMouseShape(blank->copy(), ivec2(0, 0)); // hide mouse
+     delete blank;
+
+-    //AR diplay logo
++    pad_ui::intro = true;
++    opening_skipped = false;
++    fprintf(stderr,"Opening: logo\n");
+     if (settings.hires == 2)
+         fade_in(cache.img(cache.reg("art/title.spe", "cdc_logo_hires", SPEC_IMAGE, 1)), 32);
+     else
+         fade_in(cache.img(cdc_logo), 32);
+-    SDL_Delay(400);
++    for (Uint64 start = SDL_GetTicks(); SDL_GetTicks() - start < 400 && !poll_opening();)
++        SDL_Delay(10);
+     fade_out(32);
+
+     void *space_snd = LSymbol::FindOrCreate("SPACE_SND")->GetValue();
+@@ -1900,8 +2077,9 @@ void do_title()
+
+     //AR plot screen
+     bFILE *fp = open_file("art/smoke.spe", "rb");
+-    if (!fp->open_failure())
++    if (!poll_opening() && !fp->open_failure())
+     {
++        fprintf(stderr,"Opening: story\n");
+         spec_directory sd(fp);
+         palette *old_pal = pal;
+         pal = new palette(sd.find(SPEC_PALETTE), fp);
+@@ -1946,15 +2124,9 @@ void do_title()
+         for (int i = 0; i < 32; i++)
+             cmap[i] = pal->find_closest(i * 256 / 32, i * 256 / 32, i * 256 / 32);
+
+-        Event ev;
+-        ev.type = EV_SPURIOUS;
+-
+-        // HACK: Disable wheel for now since it'll trigger skipping the intro
+-        wm->SetIgnoreWheelEvents(true);
+-
+         Uint64 start_ms = SDL_GetTicks();
+-
+-        while (ev.type != EV_KEY && ev.type != EV_MOUSE_BUTTON)
++        int previous = -1;
++        while (!poll_opening())
+         {
+             int hr = 1;
+             if (settings.hires || settings.big_font)
+@@ -1963,10 +2135,13 @@ void do_title()
+             Uint64 elapsed = SDL_GetTicks() - start_ms;
+
+             // 120 ms per step
+-            Uint64 i = elapsed / 120;
++            int i = int(elapsed / 120);
+
+             if (i >= 400)
+                 break;
++            // Draw and play each smoke cue once, irrespective of polling rate.
++            if (i == previous) { SDL_Delay(8); continue; }
++            previous = i;
+
+             main_screen->PutImage(gray, ivec2(dx, dy));
+             main_screen->PutImage(smoke[i % 5], ivec2(dx + smoke_x, dy + smoke_y));
+@@ -1976,20 +2151,12 @@ void do_title()
+
+             wm->flush_screen();
+
+-            while (wm->IsPending() && ev.type != EV_KEY)
+-                wm->get_event(ev);
+-
+             if ((i % 5) == 0 && DEFINEDP(space_snd) && sound_is_initialized())
+                 cache.sfx(lnumber_value(space_snd))->play(sfx_volume * 0.71f);
+
+             SDL_Delay(25);
+         }
+
+-        // HACK: And reenable them
+-        wm->SetIgnoreWheelEvents(false);
+-
+-        the_game->reset_keymap();
+-
+         fade_out(16);
+
+         for (int i = 0; i < 5; i++)
+@@ -2001,8 +2168,12 @@ void do_title()
+     }
+     delete fp;
+
+-    if (title_screen >= 0)
++    if (title_screen >= 0 && !poll_opening())
+         fade_in(cache.img(title_screen), 32);
++    pad_ui::intro = false;
++    the_game->reset_keymap();
++    pal->load();
++    fprintf(stderr,"Opening: %s\n",opening_skipped ? "skipped" : "complete");
+ }
+
+ extern int start_edit;
+@@ -2033,6 +2204,7 @@ Game::Game(int argc, char **argv)
+     current_automap = NULL;
+     current_level = NULL;
+     refresh = 1;
++    state = START_STATE; // Early presentation input runs before the first set_state().
+     the_game = this;
+     top_menu = NULL;
+     old_view = first_view = NULL;
+@@ -2186,9 +2358,12 @@ Game::Game(int argc, char **argv)
+     if (main_net_cfg == NULL ||
+         (main_net_cfg->state != net_configuration::SERVER && main_net_cfg->state != net_configuration::CLIENT))
+     {
+-        if (!start_edit && !net_start() && !settings.skip_intro && !returning_to_menu &&
++        if (!start_edit && !net_start() && !returning_to_menu &&
+             !(main_net_cfg && (main_net_cfg->join_failed || main_net_cfg->host_failed)))
+-            do_title();
++        {
++            if (settings.gamma_setup) pad_ui::calibrate_gamma(true);
++            if (!settings.skip_intro && !application_quit_requested()) do_title();
++        }
+     }
+     else if (main_net_cfg && main_net_cfg->state == net_configuration::SERVER)
+     {
+@@ -2254,21 +2429,31 @@ void Game::record_frame(uint64_t now)
+     }
+ }
+
++#include "perf_text.h"
+ void Game::show_time()
+ {
+-    if (!first_view || !settings.show_fps)
++    static const bool show_test_fps = SDL_GetHintBoolean("ABUSE_TEST_FPS", SDL_FALSE);
++    if (!first_view || (!settings.show_fps && !show_test_fps) || help_active)
+         return;
+-
+-    char str[16];
+-    snprintf(str, sizeof(str), "%lu", static_cast<unsigned long>(fps));
+-    console_font->PutString(main_screen, first_view->m_aa, str);
+-
+-    sprintf(str, "%d", total_active);
+-    console_font->PutString(main_screen, first_view->m_aa + ivec2(0, 10), str);
++    char fps_text[22],objects[25]={};
++    if(fps)snprintf(fps_text,sizeof(fps_text),"%u FPS",unsigned(fps));
++    else strcpy(fps_text,"WARMUP");
++    if(settings.show_fps)snprintf(objects,sizeof(objects),"%d ACTIVE",total_active);
++    perf_text::draw(objects,fps_text,settings.show_fps?22:10);
+ }
+
+ void Game::update_screen(uint32_t elapsedMsFixed)
+ {
++    // Keep the single presented pause frame. Redrawing the map would
++    // advance interpolated poses, ambient effects and damage flash ramps.
++    if (state == PAUSE_STATE)
++        return;
++    if (flight::running && current_level && first_view && first_view->m_focus)
++        flight::scene(current_level->original_name(),current_level->tick_counter(),
++                      first_view->m_focus->x,first_view->m_focus->y);
++    else if (flight::running) flight::reset();
++    gpu_light::begin(state == RUN_STATE && current_level && first_view && !first_view->next &&
++                     !current_automap && !(dev & (MAP_MODE|EDIT_MODE)));
+     if (state == HELP_STATE)
+         draw_help();
+     else if (current_level)
+@@ -2287,14 +2472,6 @@ void Game::update_screen(uint32_t elapsedMsFixed)
+             if (current_automap)
+                 current_automap->draw();
+         }
+-        if (state == PAUSE_STATE)
+-        {
+-            for (view *f = first_view; f; f = f->next)
+-                main_screen->PutImage(
+-                    cache.img(pause_image),
+-                    ivec2((f->m_aa.x + f->m_bb.x) / 2 - cache.img(pause_image)->Size().x / 2, f->m_aa.y + 5), 1);
+-        }
+-
+         show_time();
+     }
+
+@@ -2368,6 +2545,16 @@ void Game::get_input()
+     {
+         get_event(ev);
+
++        if(pad_ui::editor && ((ev.type==EV_MESSAGE && ev.message.id==pad_ui::exit_editor) ||
++           (ev.type==EV_KEY && ev.key==JK_ESC && !ev.window))) {
++            if(pad_ui::leave_prompt()) {
++                clear_player_input();
++                set_editor_mode(false);
++                return;
++            }
++            need_refresh();
++            continue;
++        }
+         if (ev.type == EV_QUIT)
+         {
+             finished = true;
+@@ -2428,13 +2615,35 @@ void Game::get_input()
+             continue;
+         }
+
+-        if (state == RUN_STATE && ev.window == nullptr && ev.type == EV_KEY && ev.key == JK_ENTER &&
+-            chatting_enabled && !(dev & EDIT_MODE) && chat)
++        // Pause is local and modal. Never forward its buttons to the
++        // simulation, especially Enter (also used to continue after death).
++        if (state == PAUSE_STATE)
+         {
+-            chat->toggle();
+-            clear_player_input();
++            if (ev.type == EV_KEY && (ev.key == JK_ENTER || ev.key == 'p' ||
++                                      ev.key == JK_SPACE || ev.key == JK_ESC))
++                set_state(RUN_STATE);
+             continue;
+         }
++        if (state == RUN_STATE && !ev.window && ev.type == EV_KEY && !(dev & EDIT_MODE))
++        {
++            if (net_game_active())
++            {
++                if (ev.key == JK_ENTER && chatting_enabled && chat)
++                {
++                    chat->toggle();
++                    clear_player_input();
++                    continue;
++                }
++            }
++            else if (current_level && demo_man.current_state() != demo_manager::PLAYING &&
++                     (ev.key == 'p' || (ev.key == JK_ENTER && first_view && first_view->m_focus &&
++                                        first_view->m_focus->hp() && first_view->m_focus->aistate() < 2 &&
++                                        !first_view->freeze_time)))
++            {
++                set_state(PAUSE_STATE);
++                continue;
++            }
++        }
+
+         if (ev.type == EV_MOUSE_MOVE)
+         {
+@@ -2531,14 +2740,6 @@ void Game::get_input()
+                     set_state(MENU_STATE);
+             }
+             break;
+-            case PAUSE_STATE: {
+-                if (ev.type == EV_KEY &&
+-                    (ev.key == 'p' || ev.key == JK_SPACE || ev.key == JK_ENTER || ev.key == JK_ESC))
+-                {
+-                    set_state(RUN_STATE);
+-                }
+-            }
+-            break;
+             case RUN_STATE: {
+                 if (ev.window == NULL)
+                 {
+@@ -2562,15 +2763,6 @@ void Game::get_input()
+                             need_refresh();
+                         }
+                         break;
+-                        case 'p': {
+-                            if (!(dev & EDIT_MODE) &&
+-                                (!main_net_cfg || (main_net_cfg->state != net_configuration::SERVER &&
+-                                                   main_net_cfg->state != net_configuration::CLIENT)))
+-                            {
+-                                set_state(PAUSE_STATE);
+-                            }
+-                        }
+-                        break;
+                         case 'S': {
+                             if (start_edit)
+                             {
+@@ -2853,9 +3045,6 @@ void Game::advance_world_tick()
+
+ void Game::Step()
+ {
+-    //AR virtual crosshair inside a circle, solves atan2(axisy,axisx) aiming dead zone problems
+-    static float aimx = 0, aimy = 0;
+-
+     prepare_world_tick();
+
+     if (state == RUN_STATE)
+@@ -3378,9 +3567,12 @@ int main(int argc, char *argv[])
+         const Uint64 target_frame_time = NANOSECONDS_PER_SECOND / static_cast<Uint64>(settings.max_fps);
+         Uint64 frame_deadline = SDL_GetTicksNS() + target_frame_time;
+         bool automatic_recording_failed = false;
+-
++        enhancements::load();
++        flight::init(settings.max_fps);
+         while (!g->done())
+         {
++            flight::begin(g->state == RUN_STATE && current_level && !req_name[0] && !req_end &&
++                          demo_man.current_state()!=demo_manager::PLAYING && !(dev & EDIT_MODE));
+             music_check();
+
+             if (req_end)
+@@ -3422,7 +3614,7 @@ int main(int argc, char *argv[])
+                 break;
+
+             // make sure physics process gets called every 65 ms
+-            if (SDL_GetTicks() - lastFixedUpdate >= settings.physics_update)
++            if (g->state != PAUSE_STATE && SDL_GetTicks() - lastFixedUpdate >= settings.physics_update)
+             {
+                 if (demo_man.current_state() != demo_manager::PLAYING)
+                 {
+@@ -3476,6 +3668,7 @@ int main(int argc, char *argv[])
+                 lastFixedUpdate = SDL_GetTicks();
+
+                 // process all the objects in the world
++                flight::Timer measure_step(flight::f.step);
+                 g->Step(); // AR there are loops inside, it doesn't leave the menu loop, until menu says so!
+             }
+
+diff --git a/src/game_object.cpp b/src/game_object.cpp
+index 4fa0bc9..96787b0 100644
+--- a/src/game_object.cpp
++++ b/src/game_object.cpp
+@@ -31,6 +31,7 @@
+ #include "ant.h"
+ #include "compiled.h"
+ #include "netcfg.h"
++#include "phase2b.h"
+
+ #include <algorithm>
+ #include <limits>
+@@ -816,18 +817,104 @@ void game_object::map_draw()
+     }
+ }
+
++// A player's temporary ladder art applies to the body and the trail. Keep
++// picture(), the collision shapes and the shared sprite cache untouched.
++static TransImage *draw_image(game_object *o)
++{
++    view *player = o->controller();
++    if (player && player->ladder_visual && player->m_focus == o)
++        return player->ladder_visual;
++    return o->picture();
++}
++
+ void game_object::draw_trans(int count, int max)
+ {
+-    TransImage *cpict = picture();
++    TransImage *cpict = draw_image(this);
+     cpict->PutFade(main_screen,
+                    ivec2((direction < 0 ? x - (cpict->Size().x - x_center() - 1) : x - x_center()) - current_vxadd,
+                          y - cpict->Size().y + 1 - current_vyadd),
+                    count, max, color_table, the_game->current_palette());
+ }
+
++static bool floor_pickup(const char *name)
++{
++    // The campaign grants weapons and ammunition through the same icons.
++    // Only drawn objects reach here, so inactive pickups and HUD art are excluded.
++    const char *icon=strstr(name,"_ICON");
++    return (icon && icon[5]>='0' && icon[5]<='9') ||
++           !strcmp(name,"HEALTH") || !strcmp(name,"COMPASS") ||
++           !strcmp(name,"POWER_FAST") || !strcmp(name,"POWER_FLY") ||
++           !strcmp(name,"POWER_HEALTH") || !strcmp(name,"POWER_SNEAKY");
++}
++
++static void capture_silhouette(game_object *o,TransImage *s, int sx, int sy)
++{
++    if(!scene_fx::capturing)return;
++    const char *name=object_names[o->otype];
++    if(!name)return;
++    const bool part=((name[0]=='A' && name[1]=='D') || (name[0]=='C' && name[1]=='P')) && name[2]=='_';
++    auto kind=scene_fx::None;
++    if(o->controller() || !strcmp(name,"DARNEL") || strstr(name,"_TOP"))
++        kind=scene_fx::Armour;
++    else if(part || strstr(name,"DEAD"))
++        kind=scene_fx::Fragment;
++    else if(figures[o->otype]->get_cflag(CFLAG_HURTABLE))
++        kind=(!strncmp(name,"HIDDEN_WALL",11) || !strncmp(name,"HIDDEN_RAMP",11)) ?
++            scene_fx::Walkway : scene_fx::Creature;
++    else if(!strcmp(name,"SWITCH_DOOR") || !strcmp(name,"RESTART_POSITION") ||
++            !strcmp(name,"SWITCH") || !strcmp(name,"TELE2"))
++        kind=scene_fx::Machine;
++    else if(!scene_fx::config.shadows() || (strcmp(name,"SMALL_BOLDER") && !floor_pickup(name)))return;
++    // Debris never projects a directional shadow. Skip the character and
++    // pickup tests and still protect every opaque pixel of every piece.
++    if(kind==scene_fx::Fragment) {
++        if(scene_fx::config.shadows()) {
++            int depth=o->aistate()==1?std::clamp(int(o->fade_dir()),0,4):0;
++            if(part)scene_fx::object_shadow(s,sx,sy,scene_fx::FloorObject::Part,depth);
++            else if(!strcmp(name,"ANT_DEAD_BODY"))
++                scene_fx::object_shadow(s,sx,sy,scene_fx::FloorObject::Body,depth);
++        }
++        scene_fx::stamp(s,sx,sy,kind,false,std::nullopt);
++        return;
++    }
++    // BOLDER is a solid rolling obstacle. Its smaller pieces aren't hurtable.
++    // Use the physics axis because the four rotation drawings have different margins.
++    if(scene_fx::config.shadows() && (kind==scene_fx::Creature || kind==scene_fx::None) &&
++       (!strcmp(name,"BOLDER") || !strcmp(name,"SMALL_BOLDER"))) {
++        scene_fx::object_shadow(s,sx,sy,scene_fx::FloorObject::Sphere,0,o->x-current_vxadd);
++        if(kind==scene_fx::None)return;
++    } else if(kind==scene_fx::None) {
++        scene_fx::object_shadow(s,sx,sy,scene_fx::FloorObject::Pickup,0);
++        return;
++    }
++    if(scene_fx::config.contacts && kind==scene_fx::Creature &&
++       o->hp()>0 && o->state==stopped && !strcmp(name,"ROB1"))
++        scene_fx::cleaner_shadow(o->x-current_vxadd,o->y-current_vyadd,o->direction);
++    // Extended state numbers can be shared by different actor types.
++    // The ant's hanging pose must not suppress Nick's speed suit.
++    bool cast=scene_fx::config.shadows() && o->hp() && o->state!=dead &&
++        (o->controller() ? o->state!=S_climbing :
++         kind==scene_fx::Creature && o->state!=S_hanging && o->otype!=S_HIDDEN_ANT &&
++         o->is_enemy() && !o->can_block());
++    // Use the same hip anchor and sole profile through the run/idle transition.
++    std::optional<int> runCenter;
++    if(cast && o->controller() &&
++       (o->state==running || o->state==S_fast_running || o->state==S_fly_running ||
++        o->state==stopped || o->state==S_fast_stopped || o->state==S_fly_stopped))
++        runCenter=o->x-current_vxadd-3*o->direction;
++    scene_fx::stamp(s,sx,sy,kind,cast,runCenter);
++}
++
++static void capture_silhouette(game_object *o,TransImage *s)
++{
++    if(!scene_fx::capturing)return;
++    int x=o->x-(o->direction<0 ? s->Size().x-o->x_center()-1:o->x_center());
++    capture_silhouette(o,s,x-current_vxadd,o->y-s->Size().y+1-current_vyadd);
++}
++
+ void game_object::draw_tint(int tint_id)
+ {
+-    TransImage *cpict = picture();
++    TransImage *cpict = draw_image(this);
+     if (fade_count())
+         cpict->PutFadeTint(
+             main_screen,
+@@ -840,11 +927,12 @@ void game_object::draw_tint(int tint_id)
+                         ivec2((direction < 0 ? x - (cpict->Size().x - x_center() - 1) : x - x_center()) - current_vxadd,
+                               y - cpict->Size().y + 1 - current_vyadd),
+                         cache.ctint(tint_id)->data);
++    if(!fade_count())capture_silhouette(this,cpict);
+ }
+
+ void game_object::draw_double_tint(int tint_id, int tint2)
+ {
+-    TransImage *cpict = picture();
++    TransImage *cpict = draw_image(this);
+     if (fade_count())
+         cpict->PutFadeTint(
+             main_screen,
+@@ -858,6 +946,7 @@ void game_object::draw_double_tint(int tint_id, int tint2)
+             ivec2((direction < 0 ? x - (cpict->Size().x - x_center() - 1) : x - x_center()) - current_vxadd,
+                   y - cpict->Size().y + 1 - current_vyadd),
+             cache.ctint(tint_id)->data, cache.ctint(tint2)->data);
++    if(!fade_count())capture_silhouette(this,cpict);
+ }
+
+ /**
+@@ -888,10 +977,11 @@ void game_object::drawer()
+             draw_trans(fade_count(), fade_max());
+         else
+         {
+-            TransImage *cpict = picture();
++            TransImage *cpict = draw_image(this);
+             int image_x = (direction < 0 ? x - (cpict->Size().x - x_center() - 1) : x - x_center()) - current_vxadd;
+             int image_y = y - cpict->Size().y + 1 - current_vyadd;
+             cpict->PutImage(main_screen, ivec2(image_x, image_y));
++            capture_silhouette(this,cpict,image_x,image_y);
+         }
+     }
+ }
+diff --git a/src/imlib/transimage.cpp b/src/imlib/transimage.cpp
+index 5f49d6a..38d4473 100644
+--- a/src/imlib/transimage.cpp
++++ b/src/imlib/transimage.cpp
+@@ -185,6 +185,42 @@ void TransImage::PutImageGeneric(image *screen, ivec2 pos, uint8_t color, image
+     pos1.x -= pos.x;
+     pos2.x -= pos.x;
+
++    // The common case is a completely visible scanline. ClipToLine has
++    // already handled vertical clipping. Keep the original path for every
++    // remap, fade and horizontal edge.
++    if (N == NORMAL && pos1.x <= 0 && pos2.x >= m_size.x)
++    {
++        for (; ysteps > 0; --ysteps)
++        {
++            int x = 0;
++            while (x < m_size.x)
++            {
++                x += *datap++;
++                if (x >= m_size.x) break;
++                const int n = *datap++;
++                auto *out = screen_line + x;
++                // Constant sizes compile to unaligned loads and stores on
++                // ARM. Overlap within a run is harmless, with no overread.
++                if (n >= 4 && n <= 8) {
++                    memcpy(out, datap, 4);
++                    memcpy(out + n - 4, datap + n - 4, 4);
++                } else if (n >= 9 && n <= 16) {
++                    memcpy(out, datap, 8);
++                    memcpy(out + n - 8, datap + n - 8, 8);
++                } else if (n < 4) {
++                    for (int i = 0; i < n; ++i) out[i] = datap[i];
++                } else {
++                    memcpy(out, datap, n);
++                }
++                x += n;
++                datap += n;
++            }
++            if (ysteps > 1) screen_line += sw;
++        }
++        screen->Unlock();
++        return;
++    }
++
+     for (; ysteps > 0; ysteps--, pos.y++)
+     {
+         if (N == BLEND)
+diff --git a/src/items.cpp b/src/items.cpp
+index 57c958d..1b1d362 100644
+--- a/src/items.cpp
++++ b/src/items.cpp
+@@ -15,6 +15,7 @@
+ #include "common.h"
+
+ #include "items.h"
++#include "crc.h"
+ #include "lisp.h"
+ #include "dev.h"
+
+@@ -296,6 +297,16 @@ size_t figure::MemUsage()
+ figure::figure(bFILE *fp, int type)
+ {
+     image *im = load_image(fp);
++    // Original art/cop.spe stopped0006.pcx drops the two outer toe pixels
++    // present in poses 1 to 5. Match the indexed artwork before mirroring
++    // so both facings get the same outline, without changing custom art.
++    if (im->Size().x == 27 && im->Size().y == 28 &&
++        calc_crc(im->scan_line(0), 27 * 28) == 0xb9b4 &&
++        im->scan_line(25)[26] == 0 && im->scan_line(26)[26] == 0)
++    {
++        im->PutPixel(ivec2(26, 25), 238);
++        im->PutPixel(ivec2(26, 26), 36);
++    }
+     forward = new TransImage(im, "figure data");
+     im->FlipX();
+     backward = new TransImage(im, "figure backward data");
+diff --git a/src/ladder_armor.h b/src/ladder_armor.h
+new file mode 100644
+index 0000000..0d7511a
+--- /dev/null
++++ b/src/ladder_armor.h
+@@ -0,0 +1,37 @@
++#pragma once
++
++#include "items.h"
++#include "transimage.h"
++#include <memory>
++
++namespace ladder_armor
++{
++inline TransImage *sprite(figure *base, int pose, int direction)
++{
++    if (pose < 0 || pose >= 18)
++        return nullptr;
++    // Only the player's own ladder set is used here. Build each pair once
++    // from the installed suit, then use the usual tint and fade renderers.
++    struct Pair { std::unique_ptr<TransImage> right, left; };
++    static Pair cache[18];
++    Pair &art = cache[pose];
++    if (!art.right)
++    {
++        std::unique_ptr<image> body(base->forward->ToImage());
++        body->Lock();
++        // Use the lower suit's own metal ramp. Keep the installed silhouette.
++        for (int y = base->height() / 2; y < base->height(); ++y)
++        {
++            uint8_t *row = body->scan_line(y);
++            for (int x = 0; x < base->width(); ++x)
++                if (row[x] >= 190 && row[x] <= 204)
++                    row[x] -= 3;
++        }
++        body->Unlock();
++        art.right.reset(new TransImage(body.get(), "turbo ladder"));
++        body->FlipX();
++        art.left.reset(new TransImage(body.get(), "turbo ladder mirror"));
++    }
++    return direction > 0 ? art.right.get() : art.left.get();
++}
++}
+diff --git a/src/level.cpp b/src/level.cpp
+index 30d50fc..817294e 100644
+--- a/src/level.cpp
++++ b/src/level.cpp
+@@ -29,6 +29,11 @@
+ #include "ant.h"
+ #include "compiled.h"
+ #include "game.h"
++#include "gpu_light.h"
++#include "atmosphere.h"
++#include "phase2b.h"
++#include "perf_recorder.h"
++#include <vector>
+ #include "intsect.h"
+ #include "lisp.h"
+ #include "particle.h"
+@@ -538,6 +543,9 @@ void level::tick()
+     if (profiling())
+         profile_reset();
+
++    // Enemies can simulate well outside the player's activation rectangle.
++    // Include their surroundings in collision detection before anyone moves.
++    int32_t left = INT_MAX, right = INT_MIN, top = INT_MAX, bottom = INT_MIN;
+     for (o = first_active; o;)
+     {
+         cur = o;
+@@ -546,10 +554,40 @@ void level::tick()
+         cur->last_x = cur->x;
+         cur->last_y = cur->y;
+         cur->interpolation_valid = true;
++        if (cur->is_enemy())
++        {
++            left = std::min(left, cur->x);
++            right = std::max(right, cur->x);
++            top = std::min(top, cur->y);
++            bottom = std::max(bottom, cur->y);
++        }
+         o = o->next_active;
+         l = o;
+     }
+
++    // A breakable walkway is an object, not a foreground tile. Its zero
++    // activation range used to leave a hole under enemies on the approach
++    // to the level 3 lift. Only register collision here. Waking the wall
++    // would also run its linked triggers and destruction logic early.
++    if (left <= right)
++    {
++        // sect.spe spans up to 90x45. Allow one horizontal tile of travel
++        // plus vertical room for the actor's head and a jump or fall.
++        constexpr int pad_x = 90 + 30, pad_y = 45 + 60;
++        for (auto *wall = first; wall; wall = wall->next)
++        {
++            if (wall->active || wall->x < left - pad_x || wall->x > right + pad_x ||
++                wall->y < top - pad_y || wall->y > bottom + pad_y || !wall->can_block())
++                continue;
++            const char *name = object_names[wall->otype];
++            if (name && (!strncmp(name, "HIDDEN_WALL", 11) || !strncmp(name, "HIDDEN_RAMP", 11)))
++            {
++                add_block(wall);
++                add_all_block(wall);
++            }
++        }
++    }
++
+     for (o = first_active; o;)
+     {
+         cur = o;
+@@ -697,8 +735,113 @@ void level::draw_areas(view *v)
+     }
+ }
+
++namespace {
++enum class Aura : uint8_t { none, laser, plasma, arc, disc, lava, electric, force, door, fire, flash, small, spark, flame, impact };
++const std::vector<Aura> &aura_types()
++{
++    // Resolve the supplied game's Lisp type table once, outside the sprite loop.
++    static std::vector<Aura> table;
++    if (int(table.size()) != total_objects) {
++        table.assign(total_objects,Aura::none);
++        const struct {const char *name; Aura effect;} list[]={
++            {"SHOTGUN_BULLET",Aura::laser},{"PLASMAGUN_BULLET",Aura::plasma},
++            {"LSABER_BULLET",Aura::arc},{"DFRIS_BULLET",Aura::disc},
++            {"LAVA",Aura::lava},{"LIGHTIN",Aura::electric},{"FORCE_FIELD",Aura::force},
++            {"SWITCH_DOOR",Aura::door},
++            {"EXPLODE1",Aura::fire},{"EXPLODE8",Aura::flash},{"EXPLODE7",Aura::spark},
++            {"EXPLODE2",Aura::small},{"EXPLODE3",Aura::small},{"EXPLODE4",Aura::small},
++            {"EXPLODE5",Aura::impact},{"EXPLODE6",Aura::small},{"FIREBOMB_FLAME",Aura::flame}
++        };
++        for (int i=0;i<total_objects;++i) if (object_names[i])
++            for (auto &a:list) if (!strcmp(object_names[i],a.name)) {table[i]=a.effect;break;}
++    }
++    return table;
++}
++void draw_aura(game_object *o,Aura a,float t)
++{
++    using gpu_light::glow;
++    const float x=o->x-current_vxadd,y=o->y-current_vyadd;
++    if(a==Aura::door) {
++        float phase=(o->current_frame+t)/6.f;
++        float open=o->aistate()==2?1.f:o->aistate()==1?phase:o->aistate()==3?1.f-phase:0.f;
++        scene_fx::door(o->x,o->y,60,open);
++        return;
++    }
++    if(a==Aura::force) {
++        if(o->lvars && (!o->total_objects() || o->get_object(0)->aistate()))
++            atmosphere::field(o->x,o->y,o->lvars[0]-o->y);
++        return;
++    }
++    if(a==Aura::lava || a==Aura::electric) {
++        if(!atmosphere::active)return;
++        if(a==Aura::lava) {
++            // The LAVA anchor is 8 pixels from one edge and mirrors with the sprite.
++            int32_t left,top,right,bottom;
++            o->picture_space(left,top,right,bottom);
++            atmosphere::pool(left,top,right+1);
++        } else if(o->aistate()==1) {
++            atmosphere::arc(o->x,o->y,o->picture()->Size().y,o->current_frame,t);
++        }
++        return;
++    }
++    if(a>=Aura::fire) {
++        // exp_draw hides delayed sprites and centres their pictures on (x,y).
++        if(o->aitype()!=0)return;
++        const bool big=a==Aura::fire || a==Aura::flash;
++        const bool cool=a==Aura::flash || a==Aura::spark;
++        float phase=std::clamp((o->current_frame+t)/std::max(1,o->total_frames()),0.f,1.f);
++        // Terrain pings and large explosions only. EXPLODE3 is also used
++        // for hits on actors and must never mark a nearby wall.
++        if((big || a==Aura::impact) && o->current_frame<=1 && scene_fx::config.reactions())
++            scene_fx::strike(o->x,o->y,big,cool);
++        scene_fx::blast(o->x,o->y,phase,big,cool,a==Aura::flame);
++        atmosphere::burst(o->x,o->y,phase,big,cool,a==Aura::flame);
++        if(!gpu_light::bursts)return;
++        float intensity=(1-phase)*(1-phase);
++        float radius=(big ? 53.f : 25.f)*(1+.35f*phase);
++        if(big && scene_fx::active && scene_fx::config.dynamics) {
++            // Fold the early hot flash and expansion into one hardware halo.
++            float flash=std::max(0.f,1-phase/.38f);
++            flash*=flash;
++            radius+=phase<.48f ? 21.f*std::sin(phase*6.544985f):0.f;
++            glow(x,y,radius,cool?85+60*flash:156+66*flash,cool?144+62*flash:73+80*flash,
++                 cool?190+56*flash:19+48*flash,intensity);
++        } else glow(x,y,radius,cool?85:156,cool?144:73,cool?190:19,intensity*(big?1.f:.52f));
++        return;
++    }
++    if(!gpu_light::beams)return;
++    if(a==Aura::disc) {
++        glow(x,y-o->picture()->Size().y*.5f,19,42,116,132,1.f);
++        return;
++    }
++    // The endpoints are the same Lisp variables consumed by the line drawers.
++    if(!o->lvars)return;
++    int first=a==Aura::laser ? 2 : 1;
++    float dx=float(o->lvars[first])-current_vxadd-x,dy=float(o->lvars[first+1])-current_vyadd-y;
++    const int n=std::clamp(int(std::sqrt(dx*dx+dy*dy)/7.f),1,24);
++    int r=58,g=30,b=90;
++    float strength=1;
++    if(a==Aura::plasma)
++        strength=std::clamp(1.f-(o->aistate_time()+t)/6.f,0.f,1.f);
++    else if(a==Aura::arc) {r=46;g=68;b=108;}
++    else {
++        auto *pal=the_game->current_palette();
++        int color=o->lvars[4]&255;
++        r=pal->red(color)*3/8; g=pal->green(color)/4; b=pal->blue(color)/5;
++    }
++    atmosphere::track(reinterpret_cast<uintptr_t>(o),o->lvars[first],o->lvars[first+1],
++                      o->x,o->y,r,g,b,strength,a==Aura::laser);
++    for(int i=0;i<n;++i) {
++        float f=(i+.25f)/n;
++        if(i%3==0)scene_fx::lamp(x+f*dx,y+f*dy,36,a==Aura::laser?0xff4b22:0x91acff,.36f*strength,0,true);
++        glow(x+f*dx,y+f*dy,a==Aura::laser?11:15,r,g,b,strength*(1-.4f*f));
++    }
++}
++}
++
+ void level::draw_objects(view *v)
+ {
++    scene_fx::capturing=scene_fx::active && (scene_fx::config.sprites || scene_fx::config.shadows() || atmosphere::options.heat || atmosphere::cones()) && !(dev & MAP_MODE);
+     current_view = v;
+     game_object *o = first_active;
+     if (dev & MAP_MODE)
+@@ -712,10 +855,38 @@ void level::draw_objects(view *v)
+             if (figures[o->otype]->get_cflag(CFLAG_DRAW_BEHIND))
+                 o->draw();
+
++        if(scene_fx::active && !(dev & MAP_MODE) && (scene_fx::config.shadows() || atmosphere::cones() || atmosphere::options.spatter)) {
++            // Use this frame's interpolated lift position and intact breakable
++            // walkways. Never run collision queries or activate an object here.
++            for(auto *b=first_active;b;b=b->next_active) {
++                if(!b->can_block())continue;
++                const char *name=object_names[b->otype];
++                if(!name || (strncmp(name,"SMART_PLAT",10) && strncmp(name,"HIDDEN_WALL",11) &&
++                             strncmp(name,"HIDDEN_RAMP",11) && strcmp(name,"STEP")))continue;
++                auto *f=b->current_figure();
++                auto *p=b->direction>0?f->f_damage:f->b_damage;
++                scene_fx::surface(b->x+b->tx(0)-current_vxadd,b->y+b->ty(0)-current_vyadd,
++                                  p->data,p->tot,b->direction>0?1:-1);
++            }
++        }
++        const auto *aura=(gpu_light::beams || gpu_light::bursts || atmosphere::active) && gpu_light::available() ?
++                         aura_types().data() : nullptr;
++        const float fraction=gpu_light::fraction;
++        unsigned drawn=0;
+         o = first_active;
+-        for (; o; o = o->next_active)
++        for (; o; o = o->next_active) {
++            ++drawn;
++            if (aura && aura[o->otype]!=Aura::none)
++                draw_aura(o,aura[o->otype],fraction);
+             if (!figures[o->otype]->get_cflag(CFLAG_DRAW_BEHIND))
+                 o->draw();
++        }
++        scene_fx::capturing=false;
++        atmosphere::finish_pools();
++        atmosphere::release();
++        scene_fx::end_objects();
++        if(atmosphere::active && atmosphere::options.spatter)atmosphere::shower::finish();
++        if (flight::running) flight::f.objects=drawn;
+     }
+
+     LSpace::Tmp.Clear();
+diff --git a/src/turbo_trail.h b/src/turbo_trail.h
+new file mode 100644
+index 0000000..9d82d53
+--- /dev/null
++++ b/src/turbo_trail.h
+@@ -0,0 +1,54 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++// A turbo tick has two movement steps. Keep the start and midpoint of
++// consecutive ticks so both afterimages follow the player's render clock.
++struct TurboTrail
++{
++    struct Position { int32_t x, y; };
++    struct Pair { Position far, near; };
++    Pair previous{}, current{};
++    Position older{};
++    uint32_t tick = 0;
++    bool ready = false;
++
++    void record(uint32_t next_tick, Position start, Position middle)
++    {
++        // Never draw a streak across a level change, warp or reactivation.
++        const bool adjacent = ready && next_tick == tick + 1 &&
++            std::abs(start.x - current.near.x) <= 64 && std::abs(start.y - current.near.y) <= 64;
++        older = adjacent ? previous.near : start;
++        previous = adjacent ? current : Pair{start, start};
++        current = {start, middle};
++        tick = next_tick;
++        ready = true;
++    }
++
++    static Position between(Position a, Position b, float t)
++    {
++        return {a.x + int32_t(std::round((b.x - a.x) * t)),
++                a.y + int32_t(std::round((b.y - a.y) * t))};
++    }
++
++    // 1.5 ticks back, following the real turn or climb rather than
++    // extending a straight line from the current heading.
++    Position tail(float fraction) const
++    {
++        const float t = std::clamp(fraction, 0.f, 1.f);
++        return t < .5f ? between(older, previous.far, 2*t)
++                       : between(previous.far, previous.near, 2*t - 1);
++    }
++
++    Pair sample(float fraction) const
++    {
++        const float t = std::clamp(fraction, 0.f, 1.f);
++        // Far follows one game tick behind, near follows half a tick behind.
++        const auto far = between(previous.far, current.far, t);
++        const auto near = t < .5f ? between(previous.near, current.far, 2*t)
++                                  : between(current.far, current.near, 2*t - 1);
++        return {far, near};
++    }
++};

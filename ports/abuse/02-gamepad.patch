@@ -1,0 +1,1523 @@
+diff --git a/src/clisp.cpp b/src/clisp.cpp
+index 8e43024..2f8af55 100644
+--- a/src/clisp.cpp
++++ b/src/clisp.cpp
+@@ -34,6 +34,7 @@
+ #include "chars.h"
+ #include "lisp_gc.h"
+ #include "cop.h"
++#include "compiled.h"
+ #include "ui/loadgame.h"
+ #include "nfserver.h"
+ #include "demo.h"
+@@ -44,6 +45,7 @@
+
+ //AR
+ #include "sdlport/setup.h"
++#include "sdlport/joy.h"
+ extern Settings settings;
+ //
+
+@@ -228,6 +230,10 @@ void *l_caller(LispFunc number, void *args)
+     PtrRef r1(args);
+     switch (number)
+     {
++    case LispFunc::GamepadTrainMsg: {
++        const auto hint = joy_training_hint(lnumber_value(leval(CAR(args))));
++        return hint.empty() ? nullptr : LString::Create(hint.c_str());
++    }
+     case LispFunc::GoState: {
+         current_object->set_aistate(lnumber_value(leval(CAR(args))));
+         current_object->set_aistate_time(0);
+@@ -2110,7 +2116,17 @@ long c_caller(CFunc number, void *args)
+         int32_t y1 = lnumber_value(CAR(args));
+         args = lcdr(args);
+         int32_t id = lnumber_value(CAR(args));
+-        main_screen->PutImage(cache.img(id), ivec2(x1, y1), 1);
++        image *sprite = cache.img(id);
++        // The original draw_fast script also paints the icon. Move its
++        // HUD copy with the native one, leaving ordinary put_image calls alone.
++        if (current_object && (id == S_fast_image || id == S_health_image ||
++                               id == S_fly_image || id == S_sneaky_image))
++        {
++            view *player = current_object->controller();
++            if (player && x1 == player->m_bb.x - 20 && y1 == player->m_aa.y + 5)
++                x1 -= sprite->Size().x;
++        }
++        main_screen->PutImage(sprite, ivec2(x1, y1), 1);
+     }
+     break;
+     case CFunc::ViewX1: {
+@@ -2607,7 +2623,7 @@ long c_caller(CFunc number, void *args)
+         int y = lnumber_value(CAR(args));
+         c_target = id;
+         if (main_screen)
+-            wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(x, y));
++            wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(x, y), true);
+     }
+     break;
+     case CFunc::StartServer: {
+diff --git a/src/continue_input.h b/src/continue_input.h
+new file mode 100644
+index 0000000..9bc42b5
+--- /dev/null
++++ b/src/continue_input.h
+@@ -0,0 +1,13 @@
++#pragma once
++
++// Existing per-player states. A held button keeps the player in state 2.
++// State 3 can only be reached after every possible continue input is up.
++enum class ContinueInput { Release, Arm, Press, Restart };
++
++constexpr ContinueInput continue_input(int state, int buttons, bool space, bool enter)
++{
++    const bool pressed = buttons || space || enter;
++    if (state == 2)
++        return pressed ? ContinueInput::Release : ContinueInput::Arm;
++    return pressed ? ContinueInput::Restart : ContinueInput::Press;
++}
+diff --git a/src/imlib/event.h b/src/imlib/event.h
+index 79008e0..ba6bcc1 100644
+--- a/src/imlib/event.h
++++ b/src/imlib/event.h
+@@ -31,6 +31,7 @@ constexpr int MIDDLE_BUTTON = 4;
+ #include "keys.h"
+ #include "sprite.h"
+
++#include <cstdint>
+ #include <deque>
+ #include <string>
+ #include <utility>
+@@ -85,7 +86,10 @@ class EventHandler
+     void Get(Event &ev);
+     void flush_screen();
+
+-    void SetMouseShape(image *im, ivec2 center);
++    void SetMouseShape(image *im, ivec2 center, bool reticle = false);
++    bool ShowSoftwareCursor() const;
++    void SetGamepadAim(ivec2 pos);
++    void SetSlotDialog(bool open) { m_slot_dialog = open; }
+     void SetMousePos(ivec2 pos);
+     //AR
+     ivec2 GetMousePos()
+@@ -102,9 +106,21 @@ class EventHandler
+     }
+
+   private:
++    bool MenuInputActive() const;
++    void UpdateMenuPointer(Event &ev);
++    void EmitMenuClick(Event &ev, int source);
++    bool HandleMenuClick(Event &ev, int source, bool pressed, bool confirm);
++
+     std::deque<Event> m_events;
+     bool m_ignore_wheel_events = false;
++    bool m_reticle = false;
++    bool m_slot_dialog = false;
+     image *m_screen;
++    uint64_t m_last_menu_pointer_tick = 0;
++    vec2 m_menu_position = vec2(0);
++    float m_menu_speed = 0;
++    bool m_menu_pointer_used = false;
++    int m_menu_click_source = -1;
+
+   protected:
+     /* Mouse information */
+diff --git a/src/lisp/funcs.cpp b/src/lisp/funcs.cpp
+index 4ce6db0..140be3c 100644
+--- a/src/lisp/funcs.cpp
++++ b/src/lisp/funcs.cpp
+@@ -438,4 +438,5 @@ void initLispFuncs()
+     add_lisp_function("show_kills", 0, 0, LispFunc::ShowKills);
+     add_lisp_function("mkptr", 1, 1, LispFunc::MkPtr);
+     add_lisp_function("seq", 3, 3, LispFunc::Seq);
++    add_lisp_function("gamepad_train_msg", 1, 1, LispFunc::GamepadTrainMsg);
+ }
+diff --git a/src/lisp/funcs.h b/src/lisp/funcs.h
+index 6dac120..d42d5da 100644
+--- a/src/lisp/funcs.h
++++ b/src/lisp/funcs.h
+@@ -439,6 +439,7 @@ enum class LispFunc
+     ShowKills,
+     MkPtr,
+     Seq,
++    GamepadTrainMsg,
+ };
+
+ extern void initSysFuncs();
+diff --git a/src/loader2.cpp b/src/loader2.cpp
+index 09abefd..19c80b2 100644
+--- a/src/loader2.cpp
++++ b/src/loader2.cpp
+@@ -336,6 +336,20 @@ void load_data(int argc, char **argv)
+         printf("Unable to open file '%s'\n", lsf);
+         exit(EXIT_SUCCESS);
+     }
++    // Wrap the selected language's original hints in memory. Leave the
++    // installed game scripts unchanged and retain their keyboard fallback.
++    LSymbol *hint = LSymbol::FindOrCreate("get_train_msg");
++    if (DEFINEDP(hint->GetFunction()) && hint->GetFunction())
++    {
++        LSpace *previous = LSpace::Current;
++        LSpace::Current = &LSpace::Perm;
++        LSymbol::FindOrCreate("pnd_text_hint")->SetFunction(hint->GetFunction());
++        const char *wrapper = "(defun get_train_msg (hint_id) "
++            "(let ((pad_text (gamepad_train_msg hint_id))) "
++            "(if pad_text pad_text (pnd_text_hint hint_id))))";
++        leval(LObject::Compile(wrapper));
++        LSpace::Current = previous;
++    }
+     compiled_init();
+     LSpace::Tmp.Clear();
+
+diff --git a/src/sdlport/controller_aim.h b/src/sdlport/controller_aim.h
+new file mode 100644
+index 0000000..507150b
+--- /dev/null
++++ b/src/sdlport/controller_aim.h
+@@ -0,0 +1,104 @@
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++// Local input only. The existing pointer path carries the resulting aim
++// through gameplay and recordings. No extra data is stored in a save.
++struct ControllerAim
++{
++    float x = 0, y = 0;
++    uint64_t previous_ns = 0, idle_since_ns = 0;
++    bool waiting_for_release = false;
++    bool following = false;
++    static constexpr uint64_t return_duration_ns = 200000000;
++    uint64_t return_elapsed_ns = 0;
++    float start_pitch = 0;
++
++    float return_fraction() const
++    {
++        return following ? float(return_elapsed_ns) / return_duration_ns : 0.f;
++    }
++
++    // Include the four-pixel resting correction in the same motion.
++    int aim_height() const { return 13 + int(std::lround(4.f * return_fraction())); }
++
++    // True when the pad should place the game cursor this frame.
++    bool update(uint64_t now, float stick_x, float stick_y, int dead_zone,
++                int sensitivity, int travel, int delay_ms, bool mouse_active)
++    {
++        const uint64_t frame_ns = now - previous_ns;
++        const float elapsed = std::min(float(frame_ns) / 1e9f, 0.1f);
++        previous_ns = now;
++        const float strength = std::hypot(stick_x, stick_y);
++        if (strength > dead_zone)
++        {
++            // Holding a steady stick counts as aiming even without new events.
++            waiting_for_release = true;
++            if (following || (x == 0 && y == 0))
++            {
++                // Do not blend the first deliberate input with an auto turn.
++                x = stick_x / strength;
++                y = stick_y / strength;
++            }
++            else
++            {
++                const float amount = (std::min(strength, 32767.f) - dead_zone) / (32767.f - dead_zone);
++                const float step = sensitivity * amount * elapsed * 6.f;
++                const float dx = x + stick_x / strength * step;
++                const float dy = y + stick_y / strength * step;
++                const float length = std::hypot(dx, dy);
++                if (length > 0)
++                {
++                    x = dx / length;
++                    y = dy / length;
++                }
++            }
++            following = false;
++            return true;
++        }
++
++        if (mouse_active)
++        {
++            x = y = 0;
++            following = false;
++            waiting_for_release = true;
++            return false;
++        }
++        if (waiting_for_release)
++        {
++            waiting_for_release = false;
++            idle_since_ns = now;
++        }
++        if (!travel || delay_ms <= 0 ||
++            (idle_since_ns && now - idle_since_ns < uint64_t(delay_ms) * 1000000))
++            return false;
++
++        // Interpolate the pitch in the local facing direction. A reversal
++        // mirrors the current pose immediately, even halfway through a return.
++        if (!following)
++        {
++            const bool has_aim = x != 0 || y != 0;
++            start_pitch = has_aim ? std::atan2(y, std::abs(x)) : 0.f;
++            return_elapsed_ns = has_aim ? 0 : return_duration_ns;
++            following = true;
++        }
++        else
++            return_elapsed_ns = std::min(return_elapsed_ns + frame_ns, return_duration_ns);
++
++        const float side = travel < 0 ? -1.f : 1.f;
++        if (return_elapsed_ns == return_duration_ns)
++        {
++            x = side;
++            y = 0;
++        }
++        else
++        {
++            const float pitch = start_pitch * (1.f - return_fraction());
++            x = side * std::abs(std::cos(pitch));
++            y = std::sin(pitch);
++        }
++        return true;
++    }
++};
+diff --git a/src/sdlport/event.cpp b/src/sdlport/event.cpp
+index 9a284a7..5e77184 100644
+--- a/src/sdlport/event.cpp
++++ b/src/sdlport/event.cpp
+@@ -23,9 +23,10 @@
+ #include "config.h"
+ #endif
+
+-#include <SDL3/SDL.h>
++#include "config.h"
+
+ #include <algorithm>
++#include <cmath>
+ #include <unordered_map>
+ #include <vector>
+
+@@ -39,6 +40,8 @@
+ #include "sprite.h"
+ #include "game.h"
+ #include "joy.h"
++#include "pad_ui.h"
++#include "crt.h"
+ #include "setup.h"
+
+ extern Settings settings;
+@@ -47,18 +50,22 @@ extern int get_key_binding(char const *dir, int i);
+ namespace
+ {
+ constexpr int GAMEPAD_SOURCE_BASE = 10000;
+-constexpr int GAMEPAD_AXIS_SOURCE_BASE = GAMEPAD_SOURCE_BASE + SDL_GAMEPAD_BUTTON_COUNT;
++constexpr int GAMEPAD_AXIS_SOURCE_BASE = GAMEPAD_SOURCE_BASE + SDL_CONTROLLER_BUTTON_MAX;
+ constexpr int LEFT_X_NEGATIVE = GAMEPAD_AXIS_SOURCE_BASE;
+ constexpr int LEFT_X_POSITIVE = GAMEPAD_AXIS_SOURCE_BASE + 1;
+ constexpr int LEFT_Y_NEGATIVE = GAMEPAD_AXIS_SOURCE_BASE + 2;
+ constexpr int LEFT_Y_POSITIVE = GAMEPAD_AXIS_SOURCE_BASE + 3;
+ constexpr int LEFT_TRIGGER = GAMEPAD_AXIS_SOURCE_BASE + 4;
+ constexpr int RIGHT_TRIGGER = GAMEPAD_AXIS_SOURCE_BASE + 5;
++constexpr int MENU_POINTER_INTERVAL_MS = 8;
++constexpr float MENU_DEAD_ZONE = 0.22f;
+ bool quit_requested = false;
+
+ struct CombinedInputState
+ {
+-    SDL_JoystickID active_gamepad = 0;
++    SDL_JoystickID active_gamepad = -1;
++    bool mouse_aim_activity = false;
++    bool gamepad_pointer = false;
+     bool trigger_pressed[2] = {false, false};
+     std::unordered_map<int, int> source_keys;
+     std::unordered_map<int, int> key_counts;
+@@ -125,18 +132,68 @@ struct CombinedInputState
+         }
+         trigger_pressed[0] = false;
+         trigger_pressed[1] = false;
++        gamepad_pointer = false;
+     }
+
+     bool accepts(SDL_JoystickID id, bool activate)
+     {
+-        if (!active_gamepad && activate)
++        if (active_gamepad < 0 && activate)
+             active_gamepad = id;
++        if (activate && active_gamepad == id)
++            gamepad_pointer = true;
+         return active_gamepad == id;
+     }
+ };
+
+ CombinedInputState combined_input;
+
++bool trigger_is_down(int value, bool was_pressed)
++{
++    return value >= settings.ctr_trigger_threshold ||
++           (was_pressed && value > settings.ctr_trigger_threshold - settings.ctr_trigger_hysteresis);
++}
++
++// A single controller report may produce raw joystick events, several axis
++// changes and two completion events. Drain those together before presenting.
++bool consume_menu_sample(const SDL_Event &event)
++{
++    if (event.type >= SDL_JOYAXISMOTION && event.type <= SDL_JOYBATTERYUPDATED)
++        return true;
++    if (event.type != SDL_CONTROLLERAXISMOTION)
++        return false;
++    if (!settings.gamepad_enabled)
++        return true;
++
++    const auto &axis = event.caxis;
++    if (axis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || axis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
++    {
++        // Keep button transitions, coalesce repeated readings between them.
++        const bool held = combined_input.trigger_pressed[axis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ? 0 : 1];
++        return trigger_is_down(axis.value, held) == held;
++    }
++    if (axis.axis == SDL_CONTROLLER_AXIS_LEFTX || axis.axis == SDL_CONTROLLER_AXIS_LEFTY)
++    {
++        if (combined_input.active_gamepad < 0)
++        {
++            SDL_GameController *pad = SDL_GameControllerFromInstanceID(axis.which);
++            if (pad)
++            {
++                const vec2 stick(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX),
++                                 SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY));
++                combined_input.accepts(axis.which, stick.len() > MENU_DEAD_ZONE * 32767.0f);
++            }
++        }
++    }
++    else if (combined_input.accepts(axis.which, std::abs(static_cast<int>(axis.value)) >= settings.ctr_rst_dz))
++    {
++        if (axis.axis == SDL_CONTROLLER_AXIS_RIGHTX)
++            settings.ctr_aim_x = axis.value;
++        else
++            settings.ctr_aim_y = axis.value;
++    }
++    return true;
++}
++
+ int gamepad_action_key(const std::string &action)
+ {
+     if (action == "none")
+@@ -154,35 +211,35 @@ const std::string &gamepad_button_action(int button)
+ {
+     switch (button)
+     {
+-    case SDL_GAMEPAD_BUTTON_SOUTH:
++    case SDL_CONTROLLER_BUTTON_A:
+         return settings.ctr_a;
+-    case SDL_GAMEPAD_BUTTON_EAST:
++    case SDL_CONTROLLER_BUTTON_B:
+         return settings.ctr_b;
+-    case SDL_GAMEPAD_BUTTON_WEST:
++    case SDL_CONTROLLER_BUTTON_X:
+         return settings.ctr_x;
+-    case SDL_GAMEPAD_BUTTON_NORTH:
++    case SDL_CONTROLLER_BUTTON_Y:
+         return settings.ctr_y;
+-    case SDL_GAMEPAD_BUTTON_LEFT_STICK:
++    case SDL_CONTROLLER_BUTTON_LEFTSTICK:
+         return settings.ctr_lst;
+-    case SDL_GAMEPAD_BUTTON_RIGHT_STICK:
++    case SDL_CONTROLLER_BUTTON_RIGHTSTICK:
+         return settings.ctr_rst;
+-    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
++    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+         return settings.ctr_lsr;
+-    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
++    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+         return settings.ctr_rsr;
+-    case SDL_GAMEPAD_BUTTON_DPAD_UP:
++    case SDL_CONTROLLER_BUTTON_DPAD_UP:
+         return settings.ctr_dpad_up;
+-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
++    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+         return settings.ctr_dpad_down;
+-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
++    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+         return settings.ctr_dpad_left;
+-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
++    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+         return settings.ctr_dpad_right;
+-    case SDL_GAMEPAD_BUTTON_START:
++    case SDL_CONTROLLER_BUTTON_START:
+         return settings.ctr_start;
+-    case SDL_GAMEPAD_BUTTON_BACK:
++    case SDL_CONTROLLER_BUTTON_BACK:
+         return settings.ctr_back;
+-    case SDL_GAMEPAD_BUTTON_GUIDE:
++    case SDL_CONTROLLER_BUTTON_GUIDE:
+         return settings.ctr_guide;
+     default:
+         static const std::string none = "none";
+@@ -192,6 +249,8 @@ const std::string &gamepad_button_action(int button)
+
+ void perform_quick_save()
+ {
++    if (the_game && the_game->state == PAUSE_STATE)
++        return;
+     if (current_level && settings.player_touching_console && current_level->save("save0001.spe", 1) == 1)
+     {
+         the_game->show_help("Station secured!");
+@@ -202,6 +261,8 @@ void perform_quick_save()
+
+ void perform_quick_load()
+ {
++    if (the_game && the_game->state == PAUSE_STATE)
++        return;
+     if (!settings.quick_load.empty())
+         the_game->request_level_load(settings.quick_load);
+ }
+@@ -212,8 +273,33 @@ bool application_quit_requested()
+     return quit_requested;
+ }
+
++// Consult the held controller sources after remapping. A connected
++// MiSTer virtual pad alone must never take aim away from keyboard users.
++int joy_travel_x()
++{
++    if (combined_input.active_gamepad < 0)
++        return 0;
++    bool left = false, right = false;
++    for (const auto &source : combined_input.source_keys)
++    {
++        if (source.first < GAMEPAD_SOURCE_BASE)
++            continue;
++        left |= source.second == settings.left;
++        right |= source.second == settings.right;
++    }
++    return int(right) - int(left);
++}
++
++bool take_mouse_aim_activity()
++{
++    const bool moved = combined_input.mouse_aim_activity;
++    combined_input.mouse_aim_activity = false;
++    return moved;
++}
++
+ void reset_input_sources()
+ {
++    combined_input.mouse_aim_activity = false;
+     combined_input.source_keys.clear();
+     combined_input.key_counts.clear();
+     combined_input.trigger_pressed[0] = false;
+@@ -243,7 +329,7 @@ EventHandler::EventHandler(image *screen, palette *pal)
+     m_sprite = new Sprite(screen, im, ivec2(100, 100));
+     RefreshMouseCursor();
+
+-    float mouse_x, mouse_y;
++    int mouse_x, mouse_y;
+     SDL_GetMouseState(&mouse_x, &mouse_y);
+     m_pos = video_window_to_game(mouse_x, mouse_y);
+
+@@ -257,114 +343,145 @@ EventHandler::~EventHandler()
+     if (m_cursor)
+     {
+         SDL_SetCursor(SDL_GetDefaultCursor());
+-        SDL_DestroyCursor(m_cursor);
++        SDL_FreeCursor(m_cursor);
+     }
+     delete m_sprite;
+ }
+
+ void EventHandler::RefreshMouseCursor()
+ {
+-    const auto use_software_cursor = [this]() {
+-        if (m_cursor)
+-        {
+-            SDL_SetCursor(SDL_GetDefaultCursor());
+-            SDL_DestroyCursor(m_cursor);
+-            m_cursor = nullptr;
+-        }
+-        SDL_HideCursor();
+-    };
++    SDL_ShowCursor(SDL_DISABLE);
++}
+
+-#ifdef __DJGPP__
+-    use_software_cursor();
+-    return;
+-#endif
++bool EventHandler::MenuInputActive() const
++{
++    // The save station runs its own modal loop while gameplay stays in RUN_STATE.
++    return pad_ui::editor || m_slot_dialog || (the_game && the_game->state == MENU_STATE);
++}
+
+-    image *visual = m_sprite->m_visual;
+-    palette *colors = last_loaded();
+-    if (!visual || !colors)
++void EventHandler::SetMouseShape(image *im, ivec2 center, bool reticle)
++{
++    m_reticle = reticle;
++    if (!MenuInputActive())
+     {
+-        use_software_cursor();
+-        return;
++        m_last_menu_pointer_tick = 0;
++        m_menu_pointer_used = false;
++        m_menu_click_source = -1;
+     }
++    m_sprite->SetVisual(im, 1);
++    m_center = center;
++    RefreshMouseCursor();
++}
+
+-    const ivec2 source_size = visual->Size();
+-    SDL_Surface *source = SDL_CreateSurface(source_size.x, source_size.y, SDL_PIXELFORMAT_RGBA32);
+-    if (!source)
+-    {
+-        fprintf(stderr, "Warning: Unable to create mouse cursor surface: %s\n", SDL_GetError());
+-        use_software_cursor();
+-        return;
+-    }
++bool EventHandler::ShowSoftwareCursor() const
++{
++    if (HardwareCursorActive())
++        return false;
++    // Keep menus, HUD pointers and mouse control independent of the pad.
++    if (!m_reticle || !the_game || the_game->state != RUN_STATE ||
++        !settings.gamepad_enabled || !combined_input.gamepad_pointer || m_button)
++        return true;
++    return std::hypot(float(settings.ctr_aim_x), float(settings.ctr_aim_y)) > settings.ctr_rst_dz;
++}
+
+-    auto *pixels = static_cast<Uint32 *>(source->pixels);
+-    const int pitch = source->pitch / static_cast<int>(sizeof(Uint32));
+-    for (int y = 0; y < source_size.y; y++)
+-    {
+-        const uint8_t *indices = visual->scan_line(y);
+-        for (int x = 0; x < source_size.x; x++)
+-        {
+-            const uint8_t index = indices[x];
+-            pixels[y * pitch + x] = SDL_MapSurfaceRGBA(source, colors->red(index), colors->green(index),
+-                                                       colors->blue(index), index == 0 ? 0 : 255);
+-        }
+-    }
++void EventHandler::SetGamepadAim(ivec2 pos)
++{
++    // Auto-facing can resume after a mouse move with no new pad event.
++    combined_input.gamepad_pointer = true;
++    if (pos.x != m_pos.x || pos.y != m_pos.y)
++        SetMousePos(pos);
++}
+
+-    const ivec2 cursor_size = video_game_to_window_size(source_size);
+-    SDL_Surface *scaled = source;
+-    if (cursor_size != source_size)
+-    {
+-        scaled = SDL_ScaleSurface(source, cursor_size.x, cursor_size.y, SDL_SCALEMODE_NEAREST);
+-        if (!scaled)
+-        {
+-            fprintf(stderr, "Warning: Unable to scale mouse cursor: %s\n", SDL_GetError());
+-            SDL_DestroySurface(source);
+-            use_software_cursor();
+-            return;
+-        }
+-    }
++void EventHandler::SetMousePos(ivec2 pos)
++{
++    m_pos = ivec2(std::clamp(pos.x, 0, m_screen->Size().x - 1), std::clamp(pos.y, 0, m_screen->Size().y - 1));
++    m_last_menu_pointer_tick = 0;
++    m_menu_pointer_used = false;
++    video_warp_mouse(m_pos);
++}
+
+-    const int hot_x = std::clamp(m_center.x * cursor_size.x / source_size.x, 0, cursor_size.x - 1);
+-    const int hot_y = std::clamp(m_center.y * cursor_size.y / source_size.y, 0, cursor_size.y - 1);
+-    SDL_Cursor *cursor = SDL_CreateColorCursor(scaled, hot_x, hot_y);
+-    if (!cursor)
++void EventHandler::UpdateMenuPointer(Event &ev)
++{
++    SDL_GameController *pad = combined_input.active_gamepad >= 0 ? SDL_GameControllerFromInstanceID(combined_input.active_gamepad) : nullptr;
++    if (!pad || !settings.gamepad_enabled || (SDL_GetKeyboardFocus() && SDL_GetKeyboardFocus() != video_window()))
+     {
+-        fprintf(stderr, "Warning: Unable to create mouse cursor: %s\n", SDL_GetError());
+-        use_software_cursor();
++        m_last_menu_pointer_tick = 0;
++        return;
+     }
+-    else if (!SDL_SetCursor(cursor))
++
++    // Read the live stick once per batch. A radial dead zone allows shallow
++    // diagonals, and releasing the stick stops motion immediately.
++    const vec2 stick(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX),
++                     SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY));
++    const float length = stick.len();
++    const float magnitude = length / 32767.0f;
++    if (magnitude <= MENU_DEAD_ZONE)
+     {
+-        fprintf(stderr, "Warning: Unable to activate mouse cursor: %s\n", SDL_GetError());
+-        SDL_DestroyCursor(cursor);
+-        cursor = nullptr;
+-        use_software_cursor();
++        m_last_menu_pointer_tick = 0;
++        return;
+     }
+
+-    if (scaled != source)
+-        SDL_DestroySurface(scaled);
+-    SDL_DestroySurface(source);
+-
+-    if (cursor)
++    const uint64_t now = SDL_GetTicks();
++    if (!m_last_menu_pointer_tick)
+     {
+-        SDL_Cursor *old_cursor = m_cursor;
+-        m_cursor = cursor;
+-        if (old_cursor)
+-            SDL_DestroyCursor(old_cursor);
+-        SDL_ShowCursor();
++        m_last_menu_pointer_tick = now;
++        m_menu_speed = 0;
++        if (!m_menu_pointer_used)
++            m_menu_position = m_pos;
++        return;
+     }
++    const uint64_t elapsed = now - m_last_menu_pointer_tick;
++    if (elapsed < MENU_POINTER_INTERVAL_MS)
++        return;
++    m_last_menu_pointer_tick = now;
++
++    // Keep subpixel motion in game coordinates and limit the first step
++    // after an expensive redraw. Ease into fast movement, brake immediately.
++    const float seconds = std::min(elapsed * 0.001f, 0.033f);
++    const float deflection = (std::min(magnitude, 1.0f) - MENU_DEAD_ZONE) / (1.0f - MENU_DEAD_ZONE);
++    const float max_speed = m_screen->Size().y * (m_menu_click_source >= 0 ? 0.55f : 1.0f);
++    const float target = max_speed * deflection * (0.12f + 0.88f * deflection);
++    m_menu_speed = std::min(target, m_menu_speed + max_speed * 10.0f * seconds);
++    const vec2 motion = stick * (m_menu_speed * seconds / length);
++    const vec2 limit = m_screen->Size() - ivec2(1);
++    const float left=pad_ui::editor?crt_inset(m_screen->Size().x):0;
++    const float top=pad_ui::editor?crt_inset(m_screen->Size().y):0;
++    m_menu_position.x = std::clamp(m_menu_position.x + motion.x, left, limit.x-left);
++    // Stop on the bottom menu text. The bar is shorter than the original
++    // layout's bottom reserve, so the last two pixels are outside its hitbox.
++    const float bottom=limit.y-top-(pad_ui::editor?5:0);
++    m_menu_position.y = std::clamp(m_menu_position.y + motion.y, top, bottom);
++    m_menu_pointer_used = true;
++    if(pad_ui::editor)pad_ui::pointer=true;
++    m_pos = ivec2(std::lround(m_menu_position.x), std::lround(m_menu_position.y));
++    video_warp_mouse(m_menu_position);
++    ev.type = EV_MOUSE_MOVE;
++    ev.mouse_move = m_pos;
+ }
+
+-void EventHandler::SetMouseShape(image *im, ivec2 center)
++void EventHandler::EmitMenuClick(Event &ev, int source)
+ {
+-    m_sprite->SetVisual(im, 1);
+-    m_center = center;
+-    RefreshMouseCursor();
++    const int previous_buttons = ev.mouse_button;
++    m_menu_click_source = source;
++    pad_ui::button = source<0 ? 0 : (pad_ui::editor && source==LEFT_TRIGGER ? RIGHT_BUTTON : LEFT_BUTTON);
++    ev.mouse_button = m_button | pad_ui::button;
++    if (ev.mouse_button != previous_buttons)
++        ev.type = EV_MOUSE_BUTTON;
+ }
+
+-void EventHandler::SetMousePos(ivec2 pos)
++bool EventHandler::HandleMenuClick(Event &ev, int source, bool pressed, bool confirm)
+ {
+-    m_pos = ivec2(std::clamp(pos.x, 0, m_screen->Size().x - 1), std::clamp(pos.y, 0, m_screen->Size().y - 1));
++    if (!pressed && m_menu_click_source == source)
++    {
++        EmitMenuClick(ev, -1);
++        return true;
++    }
++    if (!pressed || !confirm || (!pad_ui::editor && !m_menu_pointer_used))
++        return false;
+
+-    video_warp_mouse(m_pos);
++    if (m_menu_click_source < 0)
++        EmitMenuClick(ev, source);
++    return true;
+ }
+
+ //
+@@ -373,7 +490,9 @@ void EventHandler::SetMousePos(ivec2 pos)
+ //
+ bool EventHandler::IsPending()
+ {
+-    return !m_events.empty() || SDL_PollEvent(nullptr);
++    return !m_events.empty() || SDL_PollEvent(nullptr) ||
++           (m_last_menu_pointer_tick && MenuInputActive() &&
++            SDL_GetTicks() - m_last_menu_pointer_tick >= MENU_POINTER_INTERVAL_MS);
+ }
+
+ void EventHandler::Get(Event &ev)
+@@ -387,47 +506,132 @@ void EventHandler::Get(Event &ev)
+
+     ev = Event{};
+     ev.mouse_move = m_pos;
+-    ev.mouse_button = m_button;
++    const bool in_menu = MenuInputActive();
++    if (!in_menu)
++    {
++        m_last_menu_pointer_tick = 0;
++        m_menu_pointer_used = false;
++        m_menu_click_source = -1;
++    }
++    ev.mouse_button = m_button | (m_menu_click_source >= 0 ? pad_ui::button : 0);
+
+     SDL_Event sdlev;
+-    if (!SDL_WaitEvent(&sdlev))
++    if (in_menu)
++    {
++        bool pending = SDL_PollEvent(&sdlev);
++        if (!pending && !pad_ui::editor)
++        {
++            if (m_last_menu_pointer_tick)
++            {
++                const uint64_t elapsed = SDL_GetTicks() - m_last_menu_pointer_tick;
++                if (elapsed < MENU_POINTER_INTERVAL_MS)
++                    pending = SDL_WaitEventTimeout(&sdlev, MENU_POINTER_INTERVAL_MS - static_cast<int>(elapsed));
++            }
++            else
++                pending = SDL_WaitEvent(&sdlev);
++        }
++        // While the stick drives the pointer, SDL reports our own warps as
++        // mouse motion. A delayed echo must not pull the pointer backwards.
++        while (pending && (consume_menu_sample(sdlev) ||
++                           (sdlev.type == SDL_MOUSEMOTION && m_menu_pointer_used && m_last_menu_pointer_tick)))
++            pending = SDL_PollEvent(&sdlev);
++        if (!pending)
++        {
++            UpdateMenuPointer(ev);
++            return;
++        }
++    }
++    else if (!SDL_WaitEvent(&sdlev))
+         return;
+
++    // Intercept fresh presses before game bindings, quick-load and pointer
++    // emulation. Raw stick noise and the demo's own mouse warps are harmless.
++    if (pad_ui::intro || pad_ui::attract || pad_ui::calibrating)
++    {
++        int key = 0;
++        if (sdlev.type == SDL_CONTROLLERBUTTONDOWN && settings.gamepad_enabled)
++        {
++            const auto b = sdlev.cbutton.button;
++            if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT) key = JK_LEFT;
++            else if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) key = JK_RIGHT;
++            else if (b == SDL_CONTROLLER_BUTTON_START || b == settings.ctr_menu_confirm) key = JK_ENTER;
++            else if (b == SDL_CONTROLLER_BUTTON_BACK || b == settings.ctr_menu_cancel) key = JK_ESC;
++            else if (b == SDL_CONTROLLER_BUTTON_X) key = 'x';
++            else if (b != SDL_CONTROLLER_BUTTON_GUIDE && !pad_ui::calibrating) key = JK_ENTER;
++        }
++        else if (sdlev.type == SDL_KEYDOWN && (!sdlev.key.repeat || pad_ui::calibrating))
++        {
++            switch (sdlev.key.keysym.sym)
++            {
++                case SDLK_LEFT: key = JK_LEFT; break;
++                case SDLK_RIGHT: key = JK_RIGHT; break;
++                case SDLK_RETURN: case SDLK_SPACE: key = JK_ENTER; break;
++                case SDLK_ESCAPE: key = JK_ESC; break;
++                case SDLK_x: key = 'x'; break;
++                default: if (!pad_ui::calibrating) key = JK_ENTER; break;
++            }
++        }
++        else if (sdlev.type == SDL_MOUSEBUTTONDOWN)
++            key = sdlev.button.button == SDL_BUTTON_RIGHT ? JK_ESC : JK_ENTER;
++        if (key)
++        {
++            if (pad_ui::calibrating) { ev.type = EV_KEY; ev.key = key; }
++            else ev = Event(pad_ui::skip_scene);
++            return;
++        }
++        if (sdlev.type == SDL_CONTROLLERAXISMOTION || sdlev.type == SDL_CONTROLLERBUTTONDOWN ||
++            sdlev.type == SDL_KEYDOWN || sdlev.type == SDL_KEYUP || sdlev.type == SDL_MOUSEMOTION ||
++            sdlev.type == SDL_MOUSEWHEEL || sdlev.type == SDL_TEXTINPUT)
++            return;
++    }
+     int keyboard_source = -1;
+
+-    float x_f, y_f;
+-    SDL_GetMouseState(&x_f, &y_f);
+-    const ivec2 game_pos = video_window_to_game(x_f, y_f);
+-    ev.mouse_move = game_pos;
+-    m_pos = game_pos;
++    if (sdlev.type == SDL_MOUSEMOTION ||
++        sdlev.type == SDL_MOUSEBUTTONDOWN || sdlev.type == SDL_MOUSEBUTTONUP)
++    {
++        int x_f, y_f;
++        SDL_GetMouseState(&x_f, &y_f);
++        const ivec2 game_pos = video_window_to_game(x_f, y_f);
++        // An SDL warp arrives at the position SetMousePos already stored.
++        // Only actual mouse input should postpone the idle turn.
++        if (!in_menu && (sdlev.type != SDL_MOUSEMOTION || game_pos.x != m_pos.x || game_pos.y != m_pos.y))
++        {
++            combined_input.mouse_aim_activity = true;
++            combined_input.gamepad_pointer = false;
++        }
++        // A cursor warp echoes back through SDL, rounded to a window pixel.
++        // Keep the fraction until the user actually moves the mouse.
++        const bool warp_echo = m_menu_pointer_used && sdlev.type == SDL_MOUSEMOTION &&
++                               std::abs(game_pos.x - m_pos.x) <= 1 && std::abs(game_pos.y - m_pos.y) <= 1;
++        if (!warp_echo)
++        {
++            if (m_menu_pointer_used)
++                m_last_menu_pointer_tick = 0;
++            m_menu_pointer_used = false;
++            if(pad_ui::editor)pad_ui::pointer=false;
++            ev.mouse_move = m_pos = game_pos;
++        }
++    }
+
+     // Sort out other kinds of events
+     switch (sdlev.type)
+     {
+-    case SDL_EVENT_MOUSE_MOTION:
++    case SDL_MOUSEMOTION:
+         ev.type = EV_MOUSE_MOVE;
+         break;
+-    case SDL_EVENT_QUIT:
++    case SDL_QUIT:
+         quit_requested = true;
+         ev.type = EV_QUIT;
+         break;
+-    case SDL_EVENT_WINDOW_RESIZED:
+-    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+-    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+-    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+-        video_update_mouse_confinement();
+-        RefreshMouseCursor();
+-        break;
+-    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+-    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+-        video_update_mouse_confinement();
+-        RefreshMouseCursor();
+-        break;
+-    case SDL_EVENT_WINDOW_MAXIMIZED:
+-    case SDL_EVENT_WINDOW_RESTORED:
+-    case SDL_EVENT_WINDOW_MINIMIZED:
++    case SDL_WINDOWEVENT:
++        if (sdlev.window.event != SDL_WINDOWEVENT_FOCUS_LOST)
++            break;
++        m_last_menu_pointer_tick = 0;
++        m_menu_pointer_used = false;
++        EmitMenuClick(ev, -1);
++        pad_ui::stop();
+         break;
+-    case SDL_EVENT_MOUSE_WHEEL:
++    case SDL_MOUSEWHEEL:
+         if (m_ignore_wheel_events)
+             break;
+         // Conceptually this can be in multiple directions, so use left/right
+@@ -466,9 +670,9 @@ void EventHandler::Get(Event &ev)
+             Push(std::move(release_event));
+         }
+         break;
+-    case SDL_EVENT_MOUSE_BUTTON_UP:
+-    case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+-        const bool pressed = sdlev.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
++    case SDL_MOUSEBUTTONUP:
++    case SDL_MOUSEBUTTONDOWN: {
++        const bool pressed = sdlev.type == SDL_MOUSEBUTTONDOWN;
+         int button = 0;
+         switch (sdlev.button.button)
+         {
+@@ -493,31 +697,33 @@ void EventHandler::Get(Event &ev)
+
+         if (button)
+         {
++            const int previous_buttons = ev.mouse_button;
+             if (pressed)
+                 m_button |= button;
+             else
+                 m_button &= ~button;
+-            ev.mouse_button = m_button;
+-            ev.type = EV_MOUSE_BUTTON;
++            ev.mouse_button = m_button | (m_menu_click_source >= 0 ? pad_ui::button : 0);
++            if (ev.mouse_button != previous_buttons)
++                ev.type = EV_MOUSE_BUTTON;
+         }
+         break;
+     }
+-    case SDL_EVENT_TEXT_INPUT:
++    case SDL_TEXTINPUT:
+         ev.type = EV_TEXT_INPUT;
+         ev.text = sdlev.text.text ? sdlev.text.text : "";
+         break;
+
+-    case SDL_EVENT_KEY_DOWN:
+-    case SDL_EVENT_KEY_UP:
+-        keyboard_source = static_cast<int>(sdlev.key.scancode);
++    case SDL_KEYDOWN:
++    case SDL_KEYUP:
++        keyboard_source = static_cast<int>(sdlev.key.keysym.scancode);
+         ev.key = JK_NONE;
+
+-        if (sdlev.type == SDL_EVENT_KEY_DOWN)
++        if (sdlev.type == SDL_KEYDOWN)
+             ev.type = EV_KEY;
+         else
+             ev.type = EV_KEYRELEASE;
+
+-        switch (sdlev.key.key)
++        switch (sdlev.key.keysym.sym)
+         {
+         case SDLK_DOWN:
+             ev.key = JK_DOWN;
+@@ -617,7 +823,7 @@ void EventHandler::Get(Event &ev)
+             //random controls
+
+         case SDLK_F5: //AR quick save in dedicated quick save slot when touching the console
+-            if (ev.type == EV_KEYRELEASE && settings.player_touching_console)
++            if (ev.type == EV_KEYRELEASE && settings.player_touching_console && the_game && the_game->state != PAUSE_STATE)
+             {
+                 if (current_level->save("save0001.spe", 1) == 1)
+                 {
+@@ -650,8 +856,16 @@ void EventHandler::Get(Event &ev)
+                 settings.gamepad_enabled = !settings.gamepad_enabled;
+                 if (!settings.gamepad_enabled)
+                 {
++                    m_last_menu_pointer_tick = 0;
++                    m_menu_pointer_used = false;
++                    Event release = ev;
++                    release.type = EV_SPURIOUS;
++                    EmitMenuClick(release, -1);
++                    if (release.type == EV_MOUSE_BUTTON)
++                        Push(std::move(release));
+                     combined_input.release_gamepad(*this);
+-                    combined_input.active_gamepad = 0;
++                    pad_ui::stop();
++                    combined_input.active_gamepad = -1;
+                     settings.ctr_aim_x = 0;
+                     settings.ctr_aim_y = 0;
+                 }
+@@ -663,7 +877,7 @@ void EventHandler::Get(Event &ev)
+             break;
+
+         case SDLK_F9: //AR quick load
+-            if (ev.type == EV_KEYRELEASE && !settings.quick_load.empty())
++            if (ev.type == EV_KEYRELEASE && !settings.quick_load.empty() && the_game && the_game->state != PAUSE_STATE)
+                 the_game->request_level_load(settings.quick_load);
+             ev.key = JK_F9;
+             break;
+@@ -698,9 +912,9 @@ void EventHandler::Get(Event &ev)
+             break;
+
+         default:
+-            SDL_Keycode keycode = sdlev.key.key;
++            SDL_Keycode keycode = sdlev.key.keysym.sym;
+             if (the_game->state == MENU_STATE)
+-                keycode = SDL_GetKeyFromScancode(sdlev.key.scancode, sdlev.key.mod, false);
++                keycode = SDL_GetKeyFromScancode(sdlev.key.keysym.scancode);
+
+             const int key = static_cast<int>(keycode);
+             ev.key = key_is_valid(key) ? key : JK_NONE;
+@@ -708,19 +922,58 @@ void EventHandler::Get(Event &ev)
+         }
+         break;
+
+-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+-    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+-        const bool pressed = sdlev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+-        if (!settings.gamepad_enabled || !combined_input.accepts(sdlev.gbutton.which, pressed))
++    case SDL_CONTROLLERBUTTONDOWN:
++    case SDL_CONTROLLERBUTTONUP: {
++        const bool pressed = sdlev.type == SDL_CONTROLLERBUTTONDOWN;
++        if (!settings.gamepad_enabled || !combined_input.accepts(sdlev.cbutton.which, pressed))
+             break;
+
+-        if (the_game->state != MENU_STATE && settings.ctr_f5 == sdlev.gbutton.button)
++        const int source = GAMEPAD_SOURCE_BASE + sdlev.cbutton.button;
++        if(pad_ui::editor) {
++            const int b=sdlev.cbutton.button;
++            pad_ui::pointer=true;
++            if(pad_ui::question) {
++                if(pressed && b==settings.ctr_menu_confirm)ev=Event(pad_ui::leave);
++                else if(pressed && (b==settings.ctr_menu_cancel || b==SDL_CONTROLLER_BUTTON_START ||
++                                    b==SDL_CONTROLLER_BUTTON_BACK))ev=Event(pad_ui::stay);
++            } else if(b>=SDL_CONTROLLER_BUTTON_DPAD_UP && b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
++                pad_ui::directions[b-SDL_CONTROLLER_BUTTON_DPAD_UP]=pressed;
++            } else if(b==SDL_CONTROLLER_BUTTON_START || b==SDL_CONTROLLER_BUTTON_BACK) {
++                if(pressed && !ev.mouse_button)ev=Event(pad_ui::exit_editor);
++            } else if(b==settings.ctr_menu_cancel) {
++                if(!ev.mouse_button){ev.type=pressed?EV_KEY:EV_KEYRELEASE;ev.key=JK_ESC;}
++            } else HandleMenuClick(ev,source,pressed,b==settings.ctr_menu_confirm);
++            break;
++        }
++        if(in_menu && pad_ui::display && !pad_ui::effects && sdlev.cbutton.button==SDL_CONTROLLER_BUTTON_X) {
++            if(pressed)ev=Event(pad_ui::open_gamma);
++            break;
++        }
++        if(in_menu && pad_ui::display && sdlev.cbutton.button==SDL_CONTROLLER_BUTTON_Y) {
++            if(pressed && !pad_ui::effects)ev=Event(pad_ui::open_effects);
++            break;
++        }
++        if(in_menu && pad_ui::effects && sdlev.cbutton.button==SDL_CONTROLLER_BUTTON_START) {
++            if(pressed)ev=Event(pad_ui::apply_effects);
++            break;
++        }
++        const bool confirm = in_menu && sdlev.cbutton.button == settings.ctr_menu_confirm;
++        if (pressed && sdlev.cbutton.button >= SDL_CONTROLLER_BUTTON_DPAD_UP &&
++            sdlev.cbutton.button <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT)
++        {
++            m_last_menu_pointer_tick = 0;
++            m_menu_pointer_used = false;
++        }
++        if (HandleMenuClick(ev, source, pressed, confirm))
++            break;
++
++        if (!in_menu && settings.ctr_f5 == sdlev.cbutton.button)
+         {
+             if (!pressed)
+                 perform_quick_save();
+             break;
+         }
+-        if (the_game->state != MENU_STATE && settings.ctr_f9 == sdlev.gbutton.button)
++        if (!in_menu && settings.ctr_f9 == sdlev.cbutton.button)
+         {
+             if (!pressed)
+                 perform_quick_load();
+@@ -728,63 +981,67 @@ void EventHandler::Get(Event &ev)
+         }
+
+         int key = JK_NONE;
+-        if (the_game->state == MENU_STATE && sdlev.gbutton.button == settings.ctr_menu_confirm)
++        if (confirm)
+             key = JK_ENTER;
+-        else if (the_game->state == MENU_STATE && sdlev.gbutton.button == settings.ctr_menu_cancel)
++        else if (in_menu && sdlev.cbutton.button == settings.ctr_menu_cancel)
+             key = JK_ESC;
+         else
+-            key = gamepad_action_key(gamepad_button_action(sdlev.gbutton.button));
++            key = gamepad_action_key(gamepad_button_action(sdlev.cbutton.button));
+
+-        const int source = GAMEPAD_SOURCE_BASE + sdlev.gbutton.button;
+         combined_input.change(*this, ev, source, pressed, key);
+         break;
+     }
+
+-    case SDL_EVENT_GAMEPAD_ADDED:
+-        joy_handle_added(sdlev.gdevice.which);
++    case SDL_CONTROLLERDEVICEADDED:
++        joy_handle_added(sdlev.cdevice.which);
+         ev.type = EV_SPURIOUS;
+         break;
+
+-    case SDL_EVENT_GAMEPAD_REMOVED: {
+-        joy_handle_removed(sdlev.gdevice.which);
+-        if (combined_input.active_gamepad == sdlev.gdevice.which)
++    case SDL_CONTROLLERDEVICEREMOVED: {
++        joy_handle_removed(sdlev.cdevice.which);
++        if (combined_input.active_gamepad == sdlev.cdevice.which)
+         {
++            m_last_menu_pointer_tick = 0;
++            m_menu_pointer_used = false;
+             combined_input.release_gamepad(*this);
+-            combined_input.active_gamepad = 0;
++            pad_ui::stop();
++            combined_input.active_gamepad = -1;
+             settings.ctr_aim_x = 0;
+             settings.ctr_aim_y = 0;
+         }
+         ev.type = EV_SPURIOUS;
++        if (combined_input.active_gamepad < 0)
++            EmitMenuClick(ev, -1);
+         break;
+     }
+
+-    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
++    case SDL_CONTROLLERAXISMOTION:
+         if (!settings.gamepad_enabled)
+             break;
+
+         {
+             int activation_threshold = settings.ctr_rst_dz;
+-            if (sdlev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX)
++            if (sdlev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX)
+                 activation_threshold = settings.ctr_lst_dzx;
+-            else if (sdlev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
++            else if (sdlev.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY)
+                 activation_threshold = settings.ctr_lst_dzy;
+-            else if (sdlev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ||
+-                     sdlev.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
++            else if (sdlev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ||
++                     sdlev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
+                 activation_threshold = settings.ctr_trigger_threshold;
+
+-            const bool activate = std::abs(static_cast<int>(sdlev.gaxis.value)) >= activation_threshold;
+-            if (!combined_input.accepts(sdlev.gaxis.which, activate))
++            const bool activate = std::abs(static_cast<int>(sdlev.caxis.value)) >= activation_threshold;
++            if (!combined_input.accepts(sdlev.caxis.which, activate))
+                 break;
+
+-            switch (sdlev.gaxis.axis)
++            switch (sdlev.caxis.axis)
+             {
+-            case SDL_GAMEPAD_AXIS_LEFTX:
+-                if (sdlev.gaxis.value <= -settings.ctr_lst_dzx)
++            case SDL_CONTROLLER_AXIS_LEFTX:
++                if (sdlev.caxis.value <= -settings.ctr_lst_dzx)
+                 {
+                     combined_input.change(*this, ev, LEFT_X_POSITIVE, false, JK_NONE);
+                     combined_input.change(*this, ev, LEFT_X_NEGATIVE, true, get_key_binding("left", 0));
+                 }
+-                else if (sdlev.gaxis.value >= settings.ctr_lst_dzx)
++                else if (sdlev.caxis.value >= settings.ctr_lst_dzx)
+                 {
+                     combined_input.change(*this, ev, LEFT_X_NEGATIVE, false, JK_NONE);
+                     combined_input.change(*this, ev, LEFT_X_POSITIVE, true, get_key_binding("right", 0));
+@@ -796,13 +1053,13 @@ void EventHandler::Get(Event &ev)
+                 }
+                 break;
+
+-            case SDL_GAMEPAD_AXIS_LEFTY:
+-                if (sdlev.gaxis.value <= -settings.ctr_lst_dzy)
++            case SDL_CONTROLLER_AXIS_LEFTY:
++                if (sdlev.caxis.value <= -settings.ctr_lst_dzy)
+                 {
+                     combined_input.change(*this, ev, LEFT_Y_POSITIVE, false, JK_NONE);
+                     combined_input.change(*this, ev, LEFT_Y_NEGATIVE, true, get_key_binding("up", 0));
+                 }
+-                else if (sdlev.gaxis.value >= settings.ctr_lst_dzy)
++                else if (sdlev.caxis.value >= settings.ctr_lst_dzy)
+                 {
+                     combined_input.change(*this, ev, LEFT_Y_NEGATIVE, false, JK_NONE);
+                     combined_input.change(*this, ev, LEFT_Y_POSITIVE, true, get_key_binding("down", 0));
+@@ -815,29 +1072,38 @@ void EventHandler::Get(Event &ev)
+                 break;
+
+                 //AR just save the values and update aim inside the game loop
+-            case SDL_GAMEPAD_AXIS_RIGHTX:
+-                settings.ctr_aim_x = sdlev.gaxis.value;
++            case SDL_CONTROLLER_AXIS_RIGHTX:
++                settings.ctr_aim_x = sdlev.caxis.value;
+                 ev.type = EV_SPURIOUS;
+                 break;
+
+-            case SDL_GAMEPAD_AXIS_RIGHTY:
+-                settings.ctr_aim_y = sdlev.gaxis.value;
++            case SDL_CONTROLLER_AXIS_RIGHTY:
++                settings.ctr_aim_y = sdlev.caxis.value;
+                 ev.type = EV_SPURIOUS;
+                 break;
+
+-            case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+-            case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: {
+-                const bool left = sdlev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER;
++            case SDL_CONTROLLER_AXIS_TRIGGERLEFT:
++            case SDL_CONTROLLER_AXIS_TRIGGERRIGHT: {
++                const bool left = sdlev.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT;
+                 const int source = left ? LEFT_TRIGGER : RIGHT_TRIGGER;
+                 const int binding = left ? GAMEPAD_BINDING_LEFT_TRIGGER : GAMEPAD_BINDING_RIGHT_TRIGGER;
+                 const int index = left ? 0 : 1;
+                 const bool was_pressed = combined_input.trigger_pressed[index];
+-                const bool pressed = sdlev.gaxis.value >= settings.ctr_trigger_threshold ||
+-                                     (was_pressed && sdlev.gaxis.value > settings.ctr_trigger_threshold -
+-                                                                             settings.ctr_trigger_hysteresis);
++                const bool pressed = trigger_is_down(sdlev.caxis.value, was_pressed);
+                 combined_input.trigger_pressed[index] = pressed;
++                if(pad_ui::editor) {
++                    pad_ui::pointer=true;
++                    if(!pad_ui::question && was_pressed!=pressed)HandleMenuClick(ev,source,pressed,true);
++                    break;
++                }
++
++                if (pressed != was_pressed &&
++                    HandleMenuClick(ev, source, pressed, in_menu && settings.ctr_menu_confirm == binding))
++                    break;
++                if (m_menu_click_source == source)
++                    break;
+
+-                if (the_game->state != MENU_STATE && (settings.ctr_f5 == binding || settings.ctr_f9 == binding))
++                if (!in_menu && (settings.ctr_f5 == binding || settings.ctr_f9 == binding))
+                 {
+                     if (was_pressed && !pressed)
+                     {
+@@ -850,9 +1116,9 @@ void EventHandler::Get(Event &ev)
+                 }
+
+                 int key = JK_NONE;
+-                if (the_game->state == MENU_STATE && settings.ctr_menu_confirm == binding)
++                if (in_menu && settings.ctr_menu_confirm == binding)
+                     key = JK_ENTER;
+-                else if (the_game->state == MENU_STATE && settings.ctr_menu_cancel == binding)
++                else if (in_menu && settings.ctr_menu_cancel == binding)
+                     key = JK_ESC;
+                 else
+                     key = gamepad_action_key(left ? settings.ctr_ltg : settings.ctr_rtg);
+@@ -869,7 +1135,11 @@ void EventHandler::Get(Event &ev)
+         const bool pressed = ev.type == EV_KEY;
+         const int key = ev.key;
+         ev.type = EV_SPURIOUS;
+-        combined_input.change(*this, ev, keyboard_source, pressed, key, true);
++        // A held keyboard pause key shouldn't repeatedly suspend and resume.
++        const bool pause_key = !in_menu && the_game &&
++            (the_game->state == RUN_STATE || the_game->state == PAUSE_STATE) &&
++            (key == JK_ENTER || key == 'p' || key == JK_ESC || key == JK_SPACE);
++        combined_input.change(*this, ev, keyboard_source, pressed, key, !pause_key);
+     }
+ }
+
+diff --git a/src/sdlport/joy.h b/src/sdlport/joy.h
+index 13faba0..ee78551 100644
+--- a/src/sdlport/joy.h
++++ b/src/sdlport/joy.h
+@@ -11,9 +11,13 @@
+ #ifndef __JOYSTICK_HPP_
+ #define __JOYSTICK_HPP_
+
+-#include <SDL3/SDL_gamepad.h>
++#include "config.h"
+
+ bool joy_init();
++int joy_travel_x();
++bool take_mouse_aim_activity();
++std::string joy_training_hint(int id);
++std::string joy_continue_hint();
+ void joy_handle_added(SDL_JoystickID id);
+ void joy_handle_removed(SDL_JoystickID id);
+
+diff --git a/src/sdlport/joystick.cpp b/src/sdlport/joystick.cpp
+index 6db4d11..2622e19 100644
+--- a/src/sdlport/joystick.cpp
++++ b/src/sdlport/joystick.cpp
+@@ -27,83 +27,124 @@
+ #include <string>
+ #include <unordered_map>
+
+-#include <SDL3/SDL.h>
++#include "config.h"
+ #include "joy.h"
++#include "setup.h"
++
++extern Settings settings;
+
+ namespace
+ {
+-std::unordered_map<SDL_JoystickID, SDL_Gamepad *> gamepads;
+-bool shutdown_registered = false;
+-
++std::unordered_map<SDL_JoystickID, SDL_GameController *> gamepads;
+ void shutdown_gamepads()
+ {
+-    for (const auto &entry : gamepads)
+-        SDL_CloseGamepad(entry.second);
++    for(auto &entry : gamepads)SDL_GameControllerClose(entry.second);
+     gamepads.clear();
+ }
+-
+-const char *gamepad_name(SDL_JoystickID id)
+-{
+-    const char *name = SDL_GetGamepadNameForID(id);
+-    return name ? name : "Unknown gamepad";
+ }
+-
+-bool open_gamepad(SDL_JoystickID id)
++void joy_handle_added(SDL_JoystickID index)
+ {
+-    if (gamepads.find(id) != gamepads.end())
+-        return true;
+-
+-    SDL_Gamepad *gamepad = SDL_OpenGamepad(id);
+-    if (!gamepad)
+-    {
+-        std::fprintf(stderr, "Warning: Unable to open gamepad %s: %s\n", gamepad_name(id), SDL_GetError());
+-        return false;
+-    }
+-
+-    gamepads.emplace(id, gamepad);
+-    const char *name = SDL_GetGamepadName(gamepad);
+-    std::printf("Gamepad connected: %" SDL_PRIu32 " (%s)\n", id, name ? name : "Unknown gamepad");
+-    return true;
++    if(!SDL_IsGameController(index))return;
++    auto id=SDL_JoystickGetDeviceInstanceID(index);
++    if(id<0||gamepads.count(id))return;
++    auto pad=SDL_GameControllerOpen(index);
++    if(!pad){fprintf(stderr,"Gamepad error %s\n",SDL_GetError());return;}
++    gamepads.emplace(id,pad);
++    char *map=SDL_GameControllerMapping(pad);
++    printf("Gamepad %d %s, L2=%d R2=%d, mapping %s\n",id, SDL_GameControllerName(pad),
++      SDL_GameControllerHasAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT),
++      SDL_GameControllerHasAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT),map?map:"unknown");
++    SDL_free(map);
+ }
+-}
+-
+ bool joy_init()
+ {
+-    if (!shutdown_registered)
+-    {
+-        std::atexit(shutdown_gamepads);
+-        shutdown_registered = true;
+-    }
+-
+-    int count = 0;
+-    SDL_JoystickID *ids = SDL_GetGamepads(&count);
+-    if (!ids)
+-    {
+-        std::fprintf(stderr, "Warning: Unable to enumerate gamepads: %s\n", SDL_GetError());
+-        return false;
+-    }
+-    std::printf("%d gamepads on system\n", count);
+-    for (int i = 0; i < count; ++i)
+-        open_gamepad(ids[i]);
+-    SDL_free(ids);
+-
++    std::atexit(shutdown_gamepads);
++    for(int n=0;n<SDL_NumJoysticks();++n)joy_handle_added(n);
+     return !gamepads.empty();
+ }
+-
+-void joy_handle_added(SDL_JoystickID id)
++void joy_handle_removed(SDL_JoystickID id)
+ {
+-    open_gamepad(id);
++    auto it=gamepads.find(id);
++    if(it!=gamepads.end()){SDL_GameControllerClose(it->second);gamepads.erase(it);}
+ }
+
+-void joy_handle_removed(SDL_JoystickID id)
++// Look up the live gameplay bindings each time the training actor speaks.
++// Empty means the language file should supply the normal text.
++static std::string controller_prompt(int id)
+ {
+-    auto found = gamepads.find(id);
+-    if (found != gamepads.end())
+-    {
+-        const char *raw_name = SDL_GetGamepadName(found->second);
+-        const std::string name = raw_name ? raw_name : "Unknown gamepad";
+-        SDL_CloseGamepad(found->second);
+-        gamepads.erase(found);
+-        std::printf("Gamepad disconnected: %" SDL_PRIu32 " (%s)\n", id, name.c_str());
++    if (!settings.gamepad_enabled || gamepads.empty() ||
++        settings.GetEffectiveLanguage() != "english")
++        return {};
++
++    SDL_GameController *pad = gamepads.begin()->second;
++    if (!SDL_GameControllerGetAttached(pad))
++        return {};
++    struct Binding { int key; const std::string &action; const char *name; };
++    const Binding buttons[] = {
++        {GAMEPAD_BINDING_RIGHT_TRIGGER, settings.ctr_rtg, "R2"},
++        {GAMEPAD_BINDING_LEFT_TRIGGER, settings.ctr_ltg, "L2"},
++        {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, settings.ctr_lsr, "L1"},
++        {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, settings.ctr_rsr, "R1"},
++        {SDL_CONTROLLER_BUTTON_A, settings.ctr_a, "A"},
++        {SDL_CONTROLLER_BUTTON_B, settings.ctr_b, "B"},
++        {SDL_CONTROLLER_BUTTON_X, settings.ctr_x, "X"},
++        {SDL_CONTROLLER_BUTTON_Y, settings.ctr_y, "Y"},
++        {SDL_CONTROLLER_BUTTON_DPAD_UP, settings.ctr_dpad_up, "D-pad Up"},
++        {SDL_CONTROLLER_BUTTON_DPAD_DOWN, settings.ctr_dpad_down, "D-pad Down"},
++        {SDL_CONTROLLER_BUTTON_DPAD_LEFT, settings.ctr_dpad_left, "D-pad Left"},
++        {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, settings.ctr_dpad_right, "D-pad Right"},
++        {SDL_CONTROLLER_BUTTON_LEFTSTICK, settings.ctr_lst, "L3"},
++        {SDL_CONTROLLER_BUTTON_RIGHTSTICK, settings.ctr_rst, "R3"},
++        {SDL_CONTROLLER_BUTTON_START, settings.ctr_start, "Start"},
++        {SDL_CONTROLLER_BUTTON_BACK, settings.ctr_back, "Select"},
++        {SDL_CONTROLLER_BUTTON_GUIDE, settings.ctr_guide, "Guide"}
++    };
++    auto key = [&](const char *action) -> std::string {
++        for (auto &b : buttons) {
++            if (b.action != action || b.key == settings.ctr_f5 || b.key == settings.ctr_f9)
++                continue;
++            bool present = b.key == GAMEPAD_BINDING_RIGHT_TRIGGER
++                ? SDL_GameControllerHasAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT)
++                : b.key == GAMEPAD_BINDING_LEFT_TRIGGER
++                ? SDL_GameControllerHasAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT)
++                : SDL_GameControllerHasButton(pad, static_cast<SDL_GameControllerButton>(b.key));
++            if (present)
++                return b.name;
++        }
++        return {};
++    };
++    const auto down = key("down");
++    const auto up = key("up");
++    const auto fire = key("b2");
++    const auto special = key("b1");
++    const auto prev = key("b3"), next = key("b4");
++    switch (id) {
++    case -1: {
++        const auto confirm = key("confirm");
++        if (!confirm.empty()) return "Press " + confirm + " to continue.";
++        if (!fire.empty()) return "Press " + fire + " to continue.";
++        break;
+     }
++    case 0:
++        if (!fire.empty() && SDL_GameControllerHasAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX)
++            && SDL_GameControllerHasAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY))
++            return "Aim with right stick. Fire with " + fire + ".";
++        break;
++    case 2: if (!down.empty()) return "Press " + down + " to use this switch."; break;
++    case 3: if (!down.empty()) return "Press " + down + " here to save your game."; break;
++    case 4: if (!down.empty()) return "Press " + down + " to start the platform."; break;
++    case 5: if (!special.empty()) return "Hold " + special + " to use special powers."; break;
++    case 6:
++        if (!prev.empty() && !next.empty()) return prev + " / " + next + " switch weapons.";
++        break;
++    case 7: if (!up.empty()) return "Hold " + up + " to climb ladders."; break;
++    case 8:
++        if (!down.empty()) return "Press " + down + " to start. Move with left stick.";
++        break;
++    case 11: if (!down.empty()) return "Press " + down + " to teleport."; break;
++    }
++    return {};
+ }
++
++std::string joy_training_hint(int id) { return id < 0 ? std::string() : controller_prompt(id); }
++std::string joy_continue_hint() { return controller_prompt(-1); }
+diff --git a/src/view.cpp b/src/view.cpp
+index e53ec28..0e78585 100644
+--- a/src/view.cpp
++++ b/src/view.cpp
+@@ -40,7 +40,7 @@
+ #include "ui/sbar.h"
+ #include "nfserver.h"
+ #include "ui/chat.h"
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+ #include "netcfg.h"
+
+ #define SHIFT_DOWN_DEFAULT 24
+@@ -1068,6 +1068,8 @@ int total_local_players()
+
+ void view::reset_player()
+ {
++    controller_aim_state = {};
++    turbo_trail = {};
+     if (m_focus)
+     {
+         const bool use_coop_checkpoint =
+diff --git a/src/view.h b/src/view.h
+index e172113..3727e5c 100644
+--- a/src/view.h
++++ b/src/view.h
+@@ -15,10 +15,13 @@
+ #include "jwindow.h"
+ #include "player_name.h"
+ #include "player_identity.h"
++#include "sdlport/controller_aim.h"
++#include "turbo_trail.h"
+
+ class object_node;
+ class game_object;
+ class area_controller;
++class TransImage;
+
+ struct suggest_struct
+ {
+@@ -151,6 +154,18 @@ class view
+     ivec2 m_shift; // shift of view
+     ivec2 m_lastpos;
+
++    ControllerAim controller_aim_state;
++    TurboTrail turbo_trail;
++    TurboTrail::Pair rendered_trail() const { return turbo_trail.sample(interpolation_ratio); }
++    // Temporary visuals only. A boosted tick advances two ladder poses.
++    TransImage *ladder_visual = nullptr;
++    int ladder_mid_state = -1;
++    short ladder_mid_frame = 0;
++    short ladder_pose(int state, short frame) const
++    {
++        return turbo_trail.ready && interpolation_ratio < .5f && ladder_mid_state == state
++                   ? ladder_mid_frame : frame;
++    }
+     game_object *m_focus; // object we are focusing on (player)
+
+   private:

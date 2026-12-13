@@ -173,10 +173,18 @@ index 48dfc07..52c8dd3 100644
  // CMake selects the music implementation for the target platform.
  bool music_init(MIX_Mixer *mixer);
 diff --git a/src/sdlport/setup.cpp b/src/sdlport/setup.cpp
-index e4c01bf..0656017 100644
+index e4c01bf..c0ea9f8 100644
 --- a/src/sdlport/setup.cpp
 +++ b/src/sdlport/setup.cpp
-@@ -37,7 +37,7 @@
+@@ -28,6 +28,7 @@
+ #include <stdlib.h>
+ #include <sys/stat.h>
+ #include <signal.h>
++#include <sys/wait.h>
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
+@@ -37,7 +38,7 @@
  #include <system_error>
  #include <utility>
  #include <toml.hpp>
@@ -185,7 +193,7 @@ index e4c01bf..0656017 100644
 
  #include "file_utils.h"
  #include "specs.h"
-@@ -166,6 +166,7 @@ Settings::Settings()
+@@ -166,6 +167,7 @@ Settings::Settings()
      this->server_name = "Abuse Game";
      this->streamer_mode = false;
      this->gamma = 1.0;
@@ -193,7 +201,7 @@ index e4c01bf..0656017 100644
      this->difficulty = "hard";
 
      //player controls
-@@ -188,6 +189,7 @@ Settings::Settings()
+@@ -188,6 +190,7 @@ Settings::Settings()
      this->ctr_aim_correctx = 0;
      this->ctr_cd = 90;
      this->ctr_rst_s = 10;
@@ -201,7 +209,7 @@ index e4c01bf..0656017 100644
      this->ctr_rst_dz = 5000; // aiming
      this->ctr_lst_dzx = 10000; // move left right
      this->ctr_lst_dzy = 10000; // up/jump, down/use
-@@ -220,8 +222,8 @@ Settings::Settings()
+@@ -220,8 +223,8 @@ Settings::Settings()
      this->ctr_start = "confirm";
      this->ctr_back = "cancel";
      this->ctr_guide = "help";
@@ -212,7 +220,7 @@ index e4c01bf..0656017 100644
      this->ctr_f5 = -1;
      this->ctr_f9 = -1;
  }
-@@ -236,11 +238,11 @@ std::string Settings::GetEffectiveLanguage() const
+@@ -236,11 +239,11 @@ std::string Settings::GetEffectiveLanguage() const
      }
 
      int count = 0;
@@ -227,7 +235,7 @@ index e4c01bf..0656017 100644
          {
              detected_language = supported_language;
              break;
-@@ -514,35 +516,35 @@ void read_gamepad_action(const settings_document *table, const char *key, std::s
+@@ -514,35 +517,35 @@ void read_gamepad_action(const settings_document *table, const char *key, std::s
  int gamepad_button(const std::string &name)
  {
      if (name == "south")
@@ -278,7 +286,7 @@ index e4c01bf..0656017 100644
      if (name == "left_trigger")
          return GAMEPAD_BINDING_LEFT_TRIGGER;
      if (name == "right_trigger")
-@@ -556,35 +558,35 @@ std::string gamepad_button_name(int button)
+@@ -556,35 +559,35 @@ std::string gamepad_button_name(int button)
  {
      switch (button)
      {
@@ -329,7 +337,7 @@ index e4c01bf..0656017 100644
          return "guide";
      case GAMEPAD_BINDING_LEFT_TRIGGER:
          return "left_trigger";
-@@ -712,6 +714,7 @@ void Settings::Validate()
+@@ -712,6 +715,7 @@ void Settings::Validate()
      clamp(ctr_aim_correctx, -1000, 1000, "input.gamepad.aim_correction_x");
      clamp(ctr_cd, 1, 1000, "input.gamepad.crosshair_distance");
      clamp(ctr_rst_s, 1, 100, "input.gamepad.aim_sensitivity");
@@ -337,7 +345,7 @@ index e4c01bf..0656017 100644
      clamp(ctr_rst_dz, 1, 32766, "input.gamepad.aim_dead_zone");
      clamp(ctr_lst_dzx, 1, 32766, "input.gamepad.move_dead_zone_x");
      clamp(ctr_lst_dzy, 1, 32766, "input.gamepad.move_dead_zone_y");
-@@ -726,7 +729,7 @@ void Settings::Validate()
+@@ -726,7 +730,7 @@ void Settings::Validate()
      if (ctr_menu_confirm != -1 && ctr_menu_confirm == ctr_menu_cancel)
      {
          ctr_menu_cancel =
@@ -346,7 +354,7 @@ index e4c01bf..0656017 100644
          fprintf(stderr, "Config: input.gamepad.menu_confirm and menu_cancel must differ; resetting menu_cancel\n");
      }
      if (ctr_f5 != -1 && ctr_f5 == ctr_f9)
-@@ -777,6 +780,7 @@ bool Settings::ReadTomlFile()
+@@ -777,6 +781,7 @@ bool Settings::ReadTomlFile()
          read_integer(video, "video", "hires", hires);
          read_boolean(video, "video", "big_font", big_font);
          read_number(video, "video", "gamma", gamma);
@@ -354,7 +362,7 @@ index e4c01bf..0656017 100644
 
          const settings_document *audio = find_table(document, "audio");
          bool enabled = !no_sound;
-@@ -832,6 +836,7 @@ bool Settings::ReadTomlFile()
+@@ -832,6 +837,7 @@ bool Settings::ReadTomlFile()
          read_integer(gamepad, "input.gamepad", "aim_correction_x", ctr_aim_correctx);
          read_integer(gamepad, "input.gamepad", "crosshair_distance", ctr_cd);
          read_integer(gamepad, "input.gamepad", "aim_sensitivity", ctr_rst_s);
@@ -362,7 +370,7 @@ index e4c01bf..0656017 100644
          read_integer(gamepad, "input.gamepad", "aim_dead_zone", ctr_rst_dz);
          read_integer(gamepad, "input.gamepad", "move_dead_zone_x", ctr_lst_dzx);
          read_integer(gamepad, "input.gamepad", "move_dead_zone_y", ctr_lst_dzy);
-@@ -945,6 +950,7 @@ bool Settings::Save() const
+@@ -945,6 +951,7 @@ bool Settings::Save() const
          set_value(video, "hires", hires);
          set_value(video, "big_font", big_font);
          set_fixed_number(video, "gamma", gamma);
@@ -370,7 +378,7 @@ index e4c01bf..0656017 100644
 
          settings_document &audio = ensure_table(document, "audio");
          set_value(audio, "sound_enabled", !(command_line_overrides ? file_no_sound : no_sound));
-@@ -996,6 +1002,7 @@ bool Settings::Save() const
+@@ -996,6 +1003,7 @@ bool Settings::Save() const
          set_value(gamepad, "aim_correction_x", ctr_aim_correctx);
          set_value(gamepad, "crosshair_distance", ctr_cd);
          set_value(gamepad, "aim_sensitivity", ctr_rst_s);
@@ -378,7 +386,7 @@ index e4c01bf..0656017 100644
          set_value(gamepad, "aim_dead_zone", ctr_rst_dz);
          set_value(gamepad, "move_dead_zone_x", ctr_lst_dzx);
          set_value(gamepad, "move_dead_zone_y", ctr_lst_dzy);
-@@ -1207,19 +1214,8 @@ bool calculate_widescreen_framebuffer(int aspect_width, int aspect_height, short
+@@ -1207,19 +1215,8 @@ bool calculate_widescreen_framebuffer(int aspect_width, int aspect_height, short
 
  void desktop_aspect(int &width, int &height)
  {
@@ -400,7 +408,7 @@ index e4c01bf..0656017 100644
  }
  }
 
-@@ -1253,7 +1249,8 @@ bool Settings::GetEditorFramebufferSize(short &width, short &height) const
+@@ -1253,7 +1250,8 @@ bool Settings::GetEditorFramebufferSize(short &width, short &height) const
  void setup(int argc, char **argv)
  {
      // Initialize SDL with video and audio support
@@ -410,7 +418,25 @@ index e4c01bf..0656017 100644
      {
          show_startup_error("Unable to initialize SDL: %s", SDL_GetError());
          exit(EXIT_FAILURE);
-@@ -1267,7 +1264,7 @@ void setup(int argc, char **argv)
+@@ -1261,13 +1259,25 @@ void setup(int argc, char **argv)
+
+     atexit(SDL_Quit);
+
++    // run.sh execs us, so the music cache worker is our child. Reap just
++    // that PID, including when the game is sitting in a menu or paused.
++    if (const char *pid = SDL_getenv("ABUSE_CACHE_PID"))
++    {
++        static const pid_t worker = std::atoi(pid);
++        if (worker > 0)
++            SDL_AddTimer(1000, [](Uint32 interval, void *) -> Uint32 {
++                const pid_t result = waitpid(worker, nullptr, WNOHANG);
++                return result == 0 || (result < 0 && errno == EINTR) ? interval : 0;
++            }, nullptr);
++    }
++
+ #ifdef __DJGPP__
+     // Keep saves beside the executable, with names usable on an 8.3 filesystem.
+     const std::string save_path = append_path(SDL_GetBasePath(), "save");
      SDL_CreateDirectory(save_path.c_str());
      char *prefPath = SDL_strdup((save_path + "/").c_str());
  #else

@@ -25,7 +25,9 @@ export ABUSE_CRT_AREA=${PND_SAFE:-94}
 export PND_SAFE=100
 cd "$DATA" || exit 1
 # Keep MIDI available immediately. The child stops when the engine exits.
+unset ABUSE_CACHE_PID
 if [ "${ABUSE_MUSIC_CACHE:-1}" = 1 ] && [ -x "$PKG/abuse-cache" ]; then
     nice -n 15 "$PKG/abuse-cache" --parent "$$" >> "$D/music-cache.log" 2>&1 &
+    export ABUSE_CACHE_PID=$!
 fi
 exec stdbuf -oL -eL "$PKG/abuse-full" -nonet -size 384 240 -antialias "$@"

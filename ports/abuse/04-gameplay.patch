@@ -321,18 +321,19 @@ index daff97d..fcaa7cb 100644
          break;
          }
 diff --git a/src/demo.cpp b/src/demo.cpp
-index 7764da3..9b93d3e 100644
+index 7764da3..5446a55 100644
 --- a/src/demo.cpp
 +++ b/src/demo.cpp
-@@ -34,6 +34,7 @@
+@@ -34,6 +34,8 @@
  #include "nfserver.h"
  #include "netcfg.h"
  #include "file_utils.h"
 +#include "pad_ui.h"
++#include "ability.h"
 
  demo_manager demo_man;
  ivec2 last_demo_mpos;
-@@ -45,7 +46,8 @@ void get_event(Event &ev)
+@@ -45,7 +47,8 @@ void get_event(Event &ev)
      wm->get_event(ev);
      if (demo_man.state == demo_manager::PLAYING)
      {
@@ -342,20 +343,21 @@ index 7764da3..9b93d3e 100644
          {
              demo_man.set_state(demo_manager::NORMAL);
              ev.type = EV_SPURIOUS;
-@@ -316,6 +318,20 @@ void demo_manager::do_inputs()
+@@ -316,6 +319,21 @@ void demo_manager::do_inputs()
      }
      break;
      case PLAYING: {
-+        // Old input recordings can diverge from today's simulation. End an
-+        // unattended preview before a continue prompt or a walk on the map
-+        // boundary. Manual replays still run through every recorded input.
-+        if (pad_ui::attract && current_level && player_list && player_list->m_focus)
++        // The bundled replays reuse the player. Let the first input and
++        // simulation tick run before testing for death or the map edge.
++        if (pad_ui::attract && current_level && current_level->tick_counter() > 0 &&
++            player_list && player_list->m_focus)
 +        {
 +            auto *nick = player_list->m_focus;
 +            const int floor = current_level->foreground_height() * the_game->ftile_height() - 1;
 +            if (nick->hp() <= 0 || nick->y >= floor)
 +            {
-+                fprintf(stderr,"Attract: ending at %s\n",nick->hp() <= 0 ? "death" : "map edge");
++                fprintf(stderr, "Attract: ending at %s on tick %u\n",
++                        nick->hp() <= 0 ? "death" : "map edge", current_level->tick_counter());
 +                set_state(NORMAL);
 +                return;
 +            }
@@ -363,7 +365,7 @@ index 7764da3..9b93d3e 100644
          uint8_t buf[PACKET_MAX_SIZE + 1];
          int size;
          if (get_packet(buf, size)) // get starting inputs
-@@ -480,8 +496,8 @@ int demo_manager::start_playing(char const *filename)
+@@ -480,8 +498,8 @@ int demo_manager::start_playing(char const *filename)
      // Snapshot loading recalculates the local viewport, so select the recorded
      // player before loading it (a client recording need not follow player 0).
      state = PLAYING;
@@ -373,7 +375,25 @@ index 7764da3..9b93d3e 100644
 
      switch (diff)
      {
-@@ -544,6 +560,13 @@ int demo_manager::set_state(demo_state new_state, char const *filename)
+@@ -507,7 +525,17 @@ int demo_manager::start_playing(char const *filename)
+         last_demo_mbut = 0;
+     }
+     else
++    {
+         reset_game();
++        // A legacy attract demo has no saved player state of its own.
++        // Never carry a previous death into its first simulation tick.
++        if (pad_ui::attract && player_list && player_list->m_focus)
++        {
++            auto *nick = player_list->m_focus;
++            if (nick->hp() <= 0)
++                nick->set_hp(get_ability(nick->otype, start_hp));
++        }
++    }
+
+     if (!save_playback_checkpoint())
+         std::fprintf(stderr, "Unable to create the replay checkpoint\n");
+@@ -544,6 +572,13 @@ int demo_manager::set_state(demo_state new_state, char const *filename)
          // Playback has ended before we return to the menu.  Game::set_state()
          // uses this state to choose the cursor, and PLAYING selects a blank one.
          state = NORMAL;

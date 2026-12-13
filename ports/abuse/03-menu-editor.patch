@@ -1,0 +1,1124 @@
+diff --git a/port/enhancement_options.h b/port/enhancement_options.h
+new file mode 100644
+index 0000000..9e89345
+--- /dev/null
++++ b/port/enhancement_options.h
+@@ -0,0 +1,140 @@
++#pragma once
++#include <cstdio>
++#include <fstream>
++#include <string>
++#include "gpu_light.h"
++#include "atmosphere.h"
++#include "phase2b.h"
++
++// User-facing effects only. The renderer, gameplay timing and recorder do
++// not participate in the master switch.
++namespace enhancements {
++enum Bit : unsigned {
++    Room=1<<0, Emissive=1<<1, Sprite=1<<2, Walls=1<<3,
++    Shots=1<<4, Trails=1<<5, Blasts=1<<6, Dynamics=1<<7,
++    Dust=1<<8, Haze=1<<9, Alpha=1<<10, Motion=1<<11,
++    Turbo=1<<12, Kick=1<<13, Contact=1<<14, Cast=1<<15, Heat=1<<16, Reflection=1<<17, Shafts=1<<18, Spatter=1<<19, WallReflection=1<<20,
++    Impacts=1<<21, Scorch=1<<22, Smoke=1<<23, Background=1<<24
++};
++constexpr unsigned all=(Background<<1)-1, defaults=all^Kick;
++constexpr unsigned newer=Sprite|Walls|Dynamics|Motion|Kick;
++struct Item {unsigned bit; const char *key,*env,*label;};
++inline constexpr Item items[]={
++    {Room,"environment","ABUSE_ENV_LIGHTS","Fixture light"},
++    {Emissive,"emissive","ABUSE_EMISSIVE","Glowing surfaces"},
++    {Sprite,"sprite_lighting","ABUSE_SPRITE_LIGHTS","Sprite highlights"},
++    {Walls,"occlusion","ABUSE_OCCLUSION","Walls and doors"},
++    {Shots,"projectiles","ABUSE_PROJECTILES","Projectile glow"},
++    {Trails,"persistence","ABUSE_PERSISTENCE","Laser afterglow"},
++    {Blasts,"explosions","ABUSE_BURSTS","Explosion glow"},
++    {Dynamics,"explosion_dynamics","ABUSE_DYNAMICS","Flash and embers"},
++    {Dust,"particles","ABUSE_SPARKS","Dust and sparks"},
++    {Haze,"haze","ABUSE_HAZE","Mist and steam"},
++    {Alpha,"transparency","ABUSE_ALPHA_FX","Smoke and fields"},
++    {Motion,"environment_motion","ABUSE_MOTION","Ambient motion"},
++    {Turbo,"trail","ABUSE_TRAIL","Turbo trail"},
++    {Kick,"screen_kick","ABUSE_KICK","Screen kick"},
++    {Contact,"contact_shadows","ABUSE_CONTACT_SHADOWS","Contact shadows"},
++    {Cast,"cast_shadows","ABUSE_CAST_SHADOWS","Cast shadows"},
++    {Heat,"heat_distortion","ABUSE_HEAT","Heat distortion"},
++    {Reflection,"reflections","ABUSE_REFLECTIONS","Floor reflections"},
++    {Shafts,"light_shafts","ABUSE_SHAFTS","Interactive shafts"},
++    {Spatter,"spark_showers","ABUSE_SPARK_SHOWERS","Spark showers"},
++    {WallReflection,"wall_reflections","ABUSE_WALL_REFLECTIONS","Wall reflections"},
++    {Impacts,"material_impacts","ABUSE_MATERIAL_IMPACTS","Material impacts"},
++    {Scorch,"scorch_marks","ABUSE_SCORCH_MARKS","Scorch marks"},
++    {Smoke,"lit_smoke","ABUSE_LIT_SMOKE","Illuminated smoke"},
++    {Background,"background_lighting","ABUSE_BACKGROUND_LIGHTING","Background lighting"}
++};
++inline constexpr const char *strengths[]={"1","1.5","2","2.5","3"};
++struct Options {unsigned bits=defaults; bool enabled=true; unsigned strength=2;};
++inline Options saved;
++inline const char *path(){return SDL_getenv("ABUSE_EFFECTS_FILE");}
++inline void apply(Options o){
++    if(o.strength>=std::size(strengths))o.strength=Options{}.strength;
++    saved=o;
++    heat::halfSteps=2+int(o.strength);
++    const unsigned mask=o.enabled?o.bits:0;
++    const auto on=[mask](unsigned bit){return (mask&bit)!=0;};
++    gpu_light::beams=on(Shots);
++    gpu_light::bursts=on(Blasts);
++    gpu_light::tail=on(Turbo);
++    atmosphere::options={on(Room),on(Emissive),on(Dust),on(Haze),on(Alpha),on(Trails)&&on(Shots),on(Heat),on(Shafts),on(Spatter)};
++    scene_fx::config={on(Sprite),on(Walls),on(Dynamics),on(Motion),on(Kick),on(Contact),on(Cast),on(Reflection),on(WallReflection),
++        on(Impacts),on(Scorch),on(Smoke),on(Background)};
++    // Changing scenes or disabling effects must not revive a stale plume,
++    // camera offset or old laser when re-enabled.
++    scene_fx::reset();
++    atmosphere::reset_tracks();
++    atmosphere::clear();
++    if(atmosphere::options.any() || scene_fx::config.any())atmosphere::init();
++}
++inline void load(){
++    Options o;
++    bool phase=SDL_GetHintBoolean("ABUSE_PHASE2B",SDL_TRUE)==SDL_TRUE;
++    for(const auto &i:items){
++        if(SDL_GetHintBoolean(i.env,i.bit==Kick?SDL_FALSE:SDL_TRUE))o.bits|=i.bit;
++        else o.bits&=~i.bit;
++    }
++    if(path()){
++        std::ifstream f(path());
++        for(std::string s;std::getline(f,s);){
++            if(!s.empty() && s.back()=='\r')s.pop_back();
++            auto p=s.find('=');
++            if(p==std::string::npos)continue;
++            const auto key=s.substr(0,p),value=s.substr(p+1);
++            if(key=="heat_strength"){
++                for(unsigned i=0;i<std::size(strengths);++i)if(value==strengths[i])o.strength=i;
++                continue;
++            }
++            if(value!="off" && value!="on")continue;
++            const bool yes=value=="on";
++            if(key=="enhancements")o.enabled=yes;
++            if(key=="phase2b")phase=yes;
++            for(const auto &i:items)if(key==i.key){
++                if(yes)o.bits|=i.bit;else o.bits&=~i.bit;
++            }
++        }
++    }
++    if(!phase)o.bits&=~newer;
++    apply(o);
++}
++inline bool commit(Options o){
++    if(o.strength>=std::size(strengths))return false;
++    if(o.enabled==saved.enabled && o.bits==saved.bits && o.strength==saved.strength)return true;
++    if(!path() || !*path())return false;
++    std::ifstream src(path());
++    if(!src)return false;
++    // Preserve comments, recorder settings and user-added options.
++    std::string out;
++    for(std::string s;std::getline(src,s);){
++        if(!s.empty() && s.back()=='\r')s.pop_back();
++        auto p=s.find('=');
++        if(p!=std::string::npos){
++            const auto key=s.substr(0,p);
++            if(key=="heat_strength")s=key+"="+strengths[o.strength];
++            if(key=="enhancements")s=key+(o.enabled?"=on":"=off");
++            if(key=="phase2b")s="phase2b=on"; // expand legacy group to its individual settings
++            for(const auto &i:items)if(key==i.key)s=key+((o.bits&i.bit)?"=on":"=off");
++        }
++        out+=s+"\n";
++    }
++    if(src.bad())return false;
++    src.close();
++    auto ensure=[&](const std::string &name,bool on){
++        if(out.rfind(name+"=",0)!=0 && out.find("\n"+name+"=")==std::string::npos)
++            out+=name+(on?"=on\n":"=off\n");
++    };
++    if(out.rfind("heat_strength=",0)!=0 && out.find("\nheat_strength=")==std::string::npos)
++        out+=std::string("heat_strength=")+strengths[o.strength]+"\n";
++    ensure("enhancements",o.enabled);
++    for(const auto &i:items)ensure(i.key,(o.bits&i.bit)!=0);
++    std::string tmp=std::string(path())+".new";
++    std::ofstream dst(tmp,std::ios::binary|std::ios::trunc);
++    dst<<out;
++    dst.close();
++    if(!dst || std::rename(tmp.c_str(),path())!=0)return false;
++    apply(o);
++    return true;
++}
++}
+diff --git a/port/enhancements_ui.h b/port/enhancements_ui.h
+new file mode 100644
+index 0000000..7f2d43f
+--- /dev/null
++++ b/port/enhancements_ui.h
+@@ -0,0 +1,155 @@
++// Included from video_settings.cpp. The child dialog owns its draft and
++// commits only on Apply. It never commits the parent window's gamma slider.
++namespace {
++void show_enhancements(palette *pal)
++{
++    using namespace enhancements;
++    constexpr const char *group[]={"Lighting","Weapons and blasts","Atmosphere"};
++    constexpr unsigned masks[]={Room|Emissive|enhancements::Sprite|Walls|Contact|Cast|Reflection|WallReflection|Background,Shots|Trails|Blasts|Dynamics|Impacts|Scorch|Smoke,Dust|Haze|Alpha|Motion|Heat|Shafts|Spatter};
++    const int fw=wm->font()->Size().x, fh=wm->font()->Size().y;
++    const int spacing=std::min((yres-54)/9,std::max(15,fh+6));
++    const int width=std::min(xres-32,std::max(240,fw*27+18));
++    const int height=spacing*9+10;
++    const ivec2 size(width+Jwindow::left_border()+Jwindow::right_border(),
++                     height+Jwindow::top_border()+Jwindow::bottom_border());
++    auto *window=wm->CreateWindow(ivec2((xres-size.x)/2,(yres-size.y)/2),
++                  ivec2(width,height),nullptr,"Enhancements");
++    window->freeze();
++    auto *canvas=window->m_surf;
++    const int x=window->x1(),y=window->y1(),top=y+4;
++    const int black=wm->black(),white=pal->brightest(1);
++    const int amber=pal->find_closest(255,185,78),muted=pal->find_closest(139,142,149);
++    const int highlight=pal->find_closest(50,66,81),dim=pal->find_closest(78,85,95);
++    auto draft=saved;
++    int page=-1,sel=0;
++    bool failed=false,done=false;
++    auto count=[&](){return page==0?10:page==2?9:8;};
++    auto step=[&](){return page>=0?8*spacing/(count()+1):spacing;};
++    auto strengthRow=[&](int i){return page==2 && i==5;};
++    auto item_index=[&](int i){
++        if(page==0 && i>=4)return i==8?24:i==7?20:i==6?17:14+(i-4);
++        if(page==1 && i>=4)return 21+(i-4);
++        if(page==2 && i>=4)return i==7?19:i==6?18:16;
++        return page*4+i;
++    };
++    auto mask=[&](int i)->unsigned {
++        if(page>=0)return (i==count()-1 || strengthRow(i))?0u:items[item_index(i)].bit;
++        if(i>=1 && i<=3)return masks[i-1];
++        return i==4?unsigned(Turbo):i==5?unsigned(Kick):0u;
++    };
++    auto label=[&](int i)->const char* {
++        if(strengthRow(i))return "Heat strength";
++        if(page>=0)return i==count()-1?"Back":items[item_index(i)].label;
++        if(i>=1 && i<=3)return group[i-1];
++        if(i==0)return "All enhancements";
++        if(i==4 || i==5)return items[i+8].label;
++        return i==6?"Restore defaults":"Apply and return";
++    };
++    auto blocked=[&](int i){
++        if(strengthRow(i))return !draft.enabled || !(draft.bits&Heat);
++        return !draft.enabled && mask(i)!=0;
++    };
++    auto line=[&](int dx,int dy,const char *s,int color){
++        wm->font()->PutString(canvas,ivec2(x+dx,dy),s,color);
++    };
++    auto draw=[&](){
++        canvas->Bar(ivec2(x,y),ivec2(x+width-1,y+height-1),black);
++        const int row=step(),base=top+(row-fh)/2;
++        if(page>=0)line(9,base,group[page],amber);
++        const int offset=page<0?0:row;
++        for(int i=0;i<count();++i){
++            const int t=top+offset+i*row;
++            if(i==sel)canvas->Bar(ivec2(x+3,t),ivec2(x+width-4,t+row-2),highlight);
++            unsigned bits=mask(i);
++            const int color=blocked(i)?dim:i==sel?white:muted;
++            if(bits || (page<0 && i==0)){
++                const int u=x+10,v=t+(row-9)/2;
++                canvas->Rectangle(ivec2(u,v),ivec2(u+8,v+8),color);
++                unsigned checked=bits?(draft.bits&bits):unsigned(draft.enabled);
++                const int ink=blocked(i)?dim:amber;
++                if(checked && (!bits || checked==bits)){
++                    canvas->Line(ivec2(u+2,v+4),ivec2(u+4,v+6),ink);
++                    canvas->Line(ivec2(u+4,v+6),ivec2(u+7,v+2),ink);
++                } else if(checked) canvas->Line(ivec2(u+2,v+4),ivec2(u+6,v+4),ink);
++            }
++            line(26,base+offset+i*row,label(i),color);
++            if(strengthRow(i)){
++                char value[10];
++                snprintf(value,sizeof(value),"%sx",strengths[draft.strength]);
++                line(width-5*fw-10,base+offset+i*row,value,blocked(i)?dim:amber);
++            }
++            if(page<0 && i>=1 && i<=3)
++                line(width-fw-12,base+i*row,">",blocked(i)?dim:amber);
++        }
++        canvas->Line(ivec2(x+6,top+8*spacing),ivec2(x+width-7,top+8*spacing),highlight);
++        const char *tip=page>=0?"A Change   B Back":"A Change   Start Apply";
++        if(page<0 && sel>=1 && sel<=3)tip="A Group    Right Details";
++        if(page<0 && sel>=6)tip="A Select   B Cancel";
++        if(strengthRow(sel))tip="A Cycle    B Back";
++        if(page==2 && sel==6 && !(draft.bits&Room))tip="Needs fixture light";
++        if(blocked(sel))tip=draft.enabled?"Enable heat first":"Enable All first";
++        if(failed)tip="Save failed. Retry Apply";
++        line(8,base+8*spacing+1,tip,amber);
++        canvas->AddDirty(ivec2(0),window->m_size);
++        wm->flush_screen();
++    };
++    auto back=[&](){
++        if(page<0)done=true;
++        else {sel=page+1;page=-1;}
++    };
++    auto save=[&](){failed=!commit(draft);done=!failed;};
++    pad_ui::effects=true;
++    draw();
++    while(!done && !application_quit_requested()){
++        Event ev;
++        // Raw input keeps clicks outside the child from changing the parent.
++        wm->Get(ev);
++        bool action=false,details=false;
++        if(ev.type==EV_QUIT)break;
++        if(ev.type==EV_MESSAGE && ev.message.id==pad_ui::apply_effects)save();
++        if(ev.type==EV_KEY){
++            int k=ev.key;
++            if(k==JK_ESC || k==JK_LEFT || k==settings.left || k==settings.left_2)back();
++            else if(k==JK_UP || k==settings.up || k==settings.up_2)sel=(sel+count()-1)%count();
++            else if(k==JK_DOWN || k==settings.down || k==settings.down_2)sel=(sel+1)%count();
++            else if(k==JK_RIGHT || k==settings.right || k==settings.right_2)details=true;
++            else if(k==JK_ENTER || k==JK_SPACE)action=true;
++        }
++        if(ev.type==EV_MOUSE_MOVE || ev.type==EV_MOUSE_BUTTON){
++            const auto pos=ev.mouse_move-window->m_pos;
++            const int row=step();
++            int dy=pos.y-top-(page<0?0:row);
++            const bool click=ev.type==EV_MOUSE_BUTTON && ev.mouse_button==LEFT_BUTTON;
++            if(click && pos.x>=0 && pos.x<=12 && pos.y>=0 && pos.y<y)back();
++            else if(dy>=0 && dy<row*count() && pos.x>=x && pos.x<x+width){
++                sel=dy/row;
++                if(click && page<0 && sel>=1 && sel<=3 && pos.x>=x+width-38)details=true;
++                else action=click;
++            }
++        }
++        if(!done && !blocked(sel)){
++            if(details && page<0 && sel>=1 && sel<=3){page=sel-1;sel=0;}
++            else if((action || details) && strengthRow(sel)){
++                failed=false;
++                draft.strength=(draft.strength+1)%std::size(strengths);
++            }
++            else if(action){
++                failed=false;
++                if(page<0 && sel==0)draft.enabled=!draft.enabled;
++                else if(page<0 && sel==6)draft=Options{};
++                else if(page<0 && sel==7)save();
++                else if(page>=0 && sel==count()-1)back();
++                else {
++                    unsigned bits=mask(sel);
++                    if((draft.bits&bits)==bits)draft.bits&=~bits;
++                    else draft.bits|=bits;
++                }
++            }
++        }
++        if(!done)draw();
++    }
++    pad_ui::effects=false;
++    wm->close_window(window);
++    wm->flush_screen();
++}
++}
+diff --git a/port/pad_ui.h b/port/pad_ui.h
+new file mode 100644
+index 0000000..b998c9a
+--- /dev/null
++++ b/port/pad_ui.h
+@@ -0,0 +1,21 @@
++#pragma once
++// Gamepad state is separate from gameplay bindings and the menu's D-pad focus.
++namespace pad_ui {
++constexpr int exit_editor=0x25310, leave=0x25311, stay=0x25312;
++inline bool editor=false, question=false, pointer=false;
++inline bool display=false, effects=false;
++inline bool intro=false, attract=false, calibrating=false;
++constexpr int skip_scene=0x25315, open_gamma=0x25316;
++void calibrate_gamma(bool onboarding);
++constexpr int open_effects=0x25313, apply_effects=0x25314;
++inline bool directions[4]{};
++inline int button=0;
++inline void stop(){
++    for(bool &d:directions)d=false;
++    button=0;
++}
++inline void mode(bool on){
++    editor=on; question=pointer=false; stop();
++}
++bool leave_prompt();
++}
+diff --git a/src/dev.cpp b/src/dev.cpp
+index 323327d..f9341e1 100644
+--- a/src/dev.cpp
++++ b/src/dev.cpp
+@@ -22,6 +22,8 @@
+ #include "common.h"
+
+ #include "dev.h"
++#include "pad_ui.h"
++#include "crt.h"
+ #include "input.h"
+ #include "game_object.h"
+ #include "id.h"
+@@ -42,7 +44,7 @@
+
+ //AR
+ #include "sdlport/setup.h"
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+ extern Settings settings;
+ extern int get_key_binding(char const *dir, int i);
+ //
+@@ -188,8 +190,44 @@ class amb_cont : public scroller
+     }
+ };
+
++// Bypass tool focus during confirmation. Cancelling returns to the same
++// window and cannot place a tile under the dialog.
++bool pad_ui::leave_prompt()
++{
++    stop();
++    question=true;
++    const int h=wm->font()->Size().y+6;
++    const int w=std::max(248,int(wm->font()->Size().x)*33+18);
++    auto *box=wm->CreateWindow(ivec2((xres-w)/2,yres/2-2*h),ivec2(w,3*h+8),nullptr,"Leave editor");
++    auto *surface=box->m_surf;
++    const int x=box->x1()+7,y=box->y1()+5;
++    const int amber=pal->find_closest(255,185,78),white=pal->brightest(1);
++    surface->Bar(ivec2(box->x1(),box->y1()),ivec2(box->x2(),box->y2()),wm->black());
++    wm->font()->PutString(surface,ivec2(x,y),"Return to the main menu?",white);
++    wm->font()->PutString(surface,ivec2(x,y+h),"Unsaved edits may be lost.",white);
++    wm->font()->PutString(surface,ivec2(x,y+2*h),"A / Enter  Leave    B / Esc  Stay",amber);
++    wm->flush_screen();
++    bool yes=false;
++    while(!application_quit_requested()){
++        if(!wm->IsPending()){SDL_Delay(8);continue;}
++        Event e;
++        wm->Get(e);
++        if((e.type==EV_MESSAGE && e.message.id==leave) || (e.type==EV_KEY && e.key==JK_ENTER)){
++            yes=true;break;
++        }
++        if((e.type==EV_MESSAGE && e.message.id==stay) || (e.type==EV_KEY && e.key==JK_ESC) ||
++           e.type==EV_QUIT)break;
++    }
++    wm->close_window(box);
++    wm->flush_screen();
++    question=false;
++    the_game->reset_keymap();
++    return yes;
++}
++
+ int confirm_quit()
+ {
++    if(pad_ui::editor) return pad_ui::leave_prompt();
+     //AR controller ui movement, button size 32x25
+     static int button_w = 32;
+     static int button_h = 25;
+@@ -975,7 +1013,7 @@ dev_controll::dev_controll()
+
+     dev_console = new dev_term(50, 18, this);
+     if (start_edit)
+-        dev_menu = make_menu(0, yres - wm->font()->Size().y - 5);
++        dev_menu = make_menu(0, yres - crt_inset(yres) - wm->font()->Size().y - 5);
+
+     if (get_option("-nolight"))
+         dev = dev ^ DRAW_LIGHTS;
+@@ -1718,6 +1756,22 @@ void dev_controll::pick_handle_input(Event &ev)
+     }
+ }
+
++void dev_controll::stop_editing()
++{
++    // Never keep object references across a level change.
++    close_oedit_window();
++    close_area_win(0);
++    for(auto **w : {&aiw,&ledit,&mess_win,&warn_win}) {
++        if(*w){wm->close_window(*w);*w=nullptr;}
++    }
++    edit_object=selected_object=ai_object=search_object=link_object=copy_object=nullptr;
++    edit_light=selected_light=nullptr;
++    current_area=nullptr;
++    state=DEV_SELECT;
++    mouse_panning=false;
++    wm->release_focus();
++}
++
+ void dev_controll::close_oedit_window()
+ {
+     if (oedit)
+@@ -1770,7 +1824,7 @@ void dev_controll::handle_event(Event &ev)
+     {
+         mouse_panning = true;
+         mouse_pan_last = last_demo_mpos;
+-        wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(4, 4));
++        wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(4, 4), true);
+         ev.type = EV_SPURIOUS;
+         return;
+     }
+@@ -2866,6 +2920,14 @@ void dev_controll::handle_event(Event &ev)
+             }
+             else if (ev.window == oedit)
+                 close_oedit_window();
++            else if(ev.window==mess_win || ev.window==warn_win || ev.window==ledit || ev.window==aiw) {
++                if(ev.window==mess_win)mess_win=nullptr;
++                if(ev.window==warn_win)warn_win=nullptr;
++                if(ev.window==ledit){ledit=nullptr;edit_light=nullptr;}
++                if(ev.window==aiw){aiw=nullptr;ai_object=nullptr;}
++                wm->close_window(ev.window);
++            }
++            else if(ev.window==area_win)close_area_win(0);
+             else if (ev.window == ambw)
+             {
+                 wm->close_window(ambw);
+@@ -3838,11 +3900,11 @@ void toggle_edit_mode()
+     {
+         if (dev & MAP_MODE)
+             dev -= MAP_MODE; // no map mode while playing!
+-        wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(8, 8));
++        wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(8, 8), true);
+     }
+     if ((dev & EDIT_MODE) && !dev_menu)
+     {
+-        dev_menu = make_menu(0, yres - wm->font()->Size().y - 5);
++        dev_menu = make_menu(0, yres - crt_inset(yres) - wm->font()->Size().y - 5);
+     }
+     else if (!(dev & EDIT_MODE) && dev_menu)
+     {
+diff --git a/src/dev.h b/src/dev.h
+index b71d418..b99a506 100644
+--- a/src/dev.h
++++ b/src/dev.h
+@@ -108,6 +108,7 @@ class dev_controll
+     void toggle_search_window();
+     void show_char_mem(char const *name);
+     void close_oedit_window();
++    void stop_editing();
+     void show_mem();
+     dev_controll();
+     void handle_event(Event &ev);
+diff --git a/src/imlib/input.cpp b/src/imlib/input.cpp
+index 15edf45..a6eebf6 100644
+--- a/src/imlib/input.cpp
++++ b/src/imlib/input.cpp
+@@ -13,8 +13,7 @@
+ #endif
+
+ #include <string.h>
+-#include <SDL3/SDL_clipboard.h>
+-#include <SDL3/SDL_stdinc.h>
++#include "config.h"
+
+ #include "common.h"
+
+diff --git a/src/imlib/jwindow.cpp b/src/imlib/jwindow.cpp
+index 0a4cd84..2aac9aa 100644
+--- a/src/imlib/jwindow.cpp
++++ b/src/imlib/jwindow.cpp
+@@ -22,6 +22,8 @@
+ #include "event.h"
+ #include "filter.h"
+ #include "jwindow.h"
++#include "pad_ui.h"
++#include "crt.h"
+
+ static int jw_left = 3, jw_right = 3, jw_top = 2, jw_bottom = 3;
+
+@@ -322,6 +324,12 @@ Jwindow *WindowManager::CreateWindow(ivec2 pos, ivec2 size, ifield *fields, char
+         pos.y = m_surf->Size().y - 10;
+
+     Jwindow *j = new Jwindow(pos, size, fields, name);
++    if(pad_ui::editor && fields){
++        const int left=crt_inset(xres),top=crt_inset(yres);
++        // The toolbar defaults to the bottom right. Leave the menu strip free.
++        j->m_pos.x=std::clamp(j->m_pos.x,left,std::max(left,xres-left-j->m_size.x));
++        j->m_pos.y=std::clamp(j->m_pos.y,top,std::max(top,yres-top-j->m_size.y-font()->Size().y-5));
++    }
+     j->show();
+
+     return j;
+@@ -345,7 +353,7 @@ void WindowManager::flush_screen()
+         update_dirty(p->m_surf, p->m_pos.x, p->m_pos.y);
+     }
+
+-    if (HardwareCursorActive())
++    if (!ShowSoftwareCursor())
+     {
+         present_framebuffer();
+     }
+diff --git a/src/imlib/pmenu.cpp b/src/imlib/pmenu.cpp
+index 5437fc4..4cb9d26 100644
+--- a/src/imlib/pmenu.cpp
++++ b/src/imlib/pmenu.cpp
+@@ -17,6 +17,8 @@
+ #include "common.h"
+
+ #include "pmenu.h"
++#include "pad_ui.h"
++#include "crt.h"
+
+ void pmenu::move(int new_x, int new_y)
+ {
+@@ -206,7 +208,7 @@ void psub_menu::draw(Jwindow *parent, int x, int y)
+         x = cbb.x - 1 - w - parent->m_pos.x;
+     if (h + y + parent->m_pos.y >= cbb.y)
+     {
+-        if (parent->m_pos.y + parent->m_size.y + wm->font()->Size().y >= cbb.y)
++        if (parent->m_pos.y + parent->m_size.y + wm->font()->Size().y >= cbb.y - (pad_ui::editor?crt_inset(main_screen->Size().y):0))
+             y = -h;
+         else
+             y = y - h + wm->font()->Size().y + 5;
+diff --git a/src/ui/gui.cpp b/src/ui/gui.cpp
+index cee7e80..40969f7 100644
+--- a/src/ui/gui.cpp
++++ b/src/ui/gui.cpp
+@@ -16,6 +16,7 @@
+ #include <utility>
+
+ #include "common.h"
++#include "crt.h"
+
+ #include "cache.h"
+ #include "gui.h"
+@@ -53,7 +54,7 @@ void ToastMessage::Show(image *screen, std::string_view text)
+     constexpr int border = 1;
+     constexpr int padding_x = 3;
+     constexpr int padding_y = 2;
+-    constexpr int screen_margin = 2;
++    const int screen_margin = 2 + crt_inset(screen->Size().y);
+
+     JCFont *font = wm->font();
+     const ivec2 font_size = font->Size();
+diff --git a/src/ui/loadgame.cpp b/src/ui/loadgame.cpp
+index e2ca9bc..85f0989 100644
+--- a/src/ui/loadgame.cpp
++++ b/src/ui/loadgame.cpp
+@@ -31,10 +31,11 @@
+ #include "dev.h"
+ #include "id.h"
+ #include "demo.h"
++#include "loader2.h"
+
+ //AR
+ #include "sdlport/setup.h"
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+ extern Settings settings;
+ extern int get_key_binding(char const *dir, int i);
+ //
+@@ -256,6 +257,15 @@ int load_game(int show_all,
+
+     if (!total_saved)
+         return 0;
++    // The save station opens directly from gameplay. Give it a real menu
++    // pointer and keep its navigation separate from the player's aim.
++    const bool from_game = the_game->state == RUN_STATE;
++    const ivec2 previous_aim = wm->GetMousePos();
++    if (from_game)
++    {
++        wm->SetSlotDialog(true);
++        wm->SetMouseShape(cache.img(c_normal)->copy(), ivec2(1));
++    }
+     constexpr int preview_gap = 5;
+     const SlotButtons slots = create_slot_buttons(MAX_SAVE_LINES, thumbnails);
+     const ivec2 preview_size(max_w + 2, max_h + 2);
+@@ -291,10 +301,34 @@ int load_game(int show_all,
+         }
+     };
+
+-    //AR initial position of the mouse in the window for controller use
+-    mx = button_origin.x + slots.button_width / 2;
+-    my = button_origin.y + slots.button_height / 2;
+-    //
++    // The load menu starts on slot 1. Remember only a confirmed choice for
++    // this session. The save station keeps its separate starting position.
++    static int last_load_slot = 0;
++    int initial = 0;
++    if (!show_all)
++    {
++        initial = last_load_slot;
++        if (!thumbnails[initial])
++        {
++            initial = 0;
++            while (initial + 1 < MAX_SAVE_GAMES && !thumbnails[initial])
++                ++initial;
++        }
++    }
++    mx = button_origin.x + initial / MAX_SAVE_LINES * slots.button_width + slots.button_width / 2;
++    my = button_origin.y + initial % MAX_SAVE_LINES * slots.button_height + slots.button_height / 2;
++    const auto point_at_slot = [&]() {
++        wm->SetMousePos(ivec2(mx, my));
++        // A warp need not generate a motion event on the MiSTer.
++        Event motion{};
++        motion.type = EV_MOUSE_MOVE;
++        motion.mouse_move = wm->GetMousePos();
++        wm->Push(motion);
++        update_preview(motion.mouse_move);
++    };
++    if (from_game || !show_all)
++        point_at_slot();
++    wm->flush_screen();
+
+     Event ev;
+     int got_level = 0;
+@@ -328,25 +362,25 @@ int load_game(int show_all,
+                     {
+                         if (mx - slots.button_width > button_origin.x)
+                             mx -= slots.button_width;
+-                        wm->SetMousePos(ivec2(mx, my));
++                        point_at_slot();
+                     }
+                     if ((ev.key == get_key_binding("right", 0) || ev.key == get_key_binding("right2", 0)))
+                     {
+                         if (mx + slots.button_width < button_origin.x + slots.width)
+                             mx += slots.button_width;
+-                        wm->SetMousePos(ivec2(mx, my));
++                        point_at_slot();
+                     }
+                     if ((ev.key == get_key_binding("up", 0) || ev.key == get_key_binding("up2", 0)))
+                     {
+                         if (my - slots.button_height > button_origin.y)
+                             my -= slots.button_height;
+-                        wm->SetMousePos(ivec2(mx, my));
++                        point_at_slot();
+                     }
+                     if ((ev.key == get_key_binding("down", 0) || ev.key == get_key_binding("down2", 0)))
+                     {
+                         if (my + slots.button_height < button_origin.y + slots.height)
+                             my += slots.button_height;
+-                        wm->SetMousePos(ivec2(mx, my));
++                        point_at_slot();
+                     }
+                 }
+                 //
+@@ -359,7 +393,16 @@ int load_game(int show_all,
+         }
+     } while (!got_level && !quit);
+
++    if (!show_all && got_level > 0 && got_level <= MAX_SAVE_GAMES)
++        last_load_slot = got_level - 1;
+     wm->close_window(window);
++    if (from_game)
++    {
++        wm->SetSlotDialog(false);
++        wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(8), true);
++        wm->SetMousePos(previous_aim);
++        the_game->reset_keymap();
++    }
+
+     for (image *thumbnail : thumbnails)
+         delete thumbnail;
+diff --git a/src/ui/menu.cpp b/src/ui/menu.cpp
+index df8fda7..e324a93 100644
+--- a/src/ui/menu.cpp
++++ b/src/ui/menu.cpp
+@@ -16,6 +16,8 @@
+ #include <math.h>
+
+ #include "common.h"
++#include "crt.h"
++#include "video.h"
+
+ #include "audio_volume.h"
+ #include "dev.h"
+@@ -34,6 +36,7 @@
+ #include "property.h"
+ #include "clisp.h"
+ #include "video_settings.h"
++#include "pad_ui.h"
+ #include "demo.h"
+ #include "loadgame.h"
+ #include "multiplayer.h"
+@@ -47,7 +50,7 @@
+ //AR
+ #include "sdlport/setup.h"
+ #include "sdlport/sound.h"
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+ extern Settings settings;
+ extern int get_key_binding(char const *dir, int i);
+ //
+@@ -378,6 +381,57 @@ void show_sell(int abortable)
+     }
+ }
+
++// Only an accepted new game or save slot consumes the first-load notice.
++// Draw over a copy of the menu without the closed chooser or a cursor.
++// The display holds that frame during the synchronous load, with no delay.
++static void load_menu_level(const char *name)
++{
++    static bool first = true;
++    if (first && video_present_screen() && main_screen && wm && pal)
++    {
++        first = false;
++        present_game_notice("Prepare yourself...");
++    }
++    the_game->load_level(name);
++}
++
++// The loading and pause notices share the same presentation-only treatment.
++// No cursor, permanent darkening of the game buffer or extra wait.
++void present_game_notice(const char *text)
++{
++    if (video_present_screen() && main_screen && wm && pal)
++    {
++        image *screen = video_present_screen();
++        image *saved = screen->copy();
++        uint8_t dim[256];
++        for (int i = 0; i < 256; ++i)
++            dim[i] = pal->find_closest(pal->red(i) / 3, pal->green(i) / 3, pal->blue(i) / 3);
++        for (int y = 0; y < yres; ++y)
++        {
++            auto src = main_screen->scan_line(y);
++            auto dst = screen->scan_line(y);
++            for (int x = 0; x < xres; ++x)
++                dst[x] = dim[src[x]];
++        }
++
++        const ivec2 size = wm->font()->Size() * ivec2(int(strlen(text)), 1);
++        const ivec2 pos = (screen->Size() - size) / 2;
++        const ivec2 lo = pos - ivec2(19, 10), hi = pos + size + ivec2(18, 9);
++        const int black = wm->black(), amber = pal->find_closest(255, 174, 66);
++        const int steel = pal->find_closest(92, 96, 105), slate = pal->find_closest(25, 27, 32);
++        screen->Bar(lo - ivec2(1), hi + ivec2(3), black);
++        screen->WidgetBar(lo, hi, wm->bright_color(), steel, wm->dark_color());
++        screen->WidgetBar(lo + ivec2(2), hi - ivec2(2), black, slate, wm->medium_color());
++        for (int x : {lo.x + 8, hi.x - 9})
++            screen->Bar(ivec2(x, pos.y), ivec2(x + 1, pos.y + size.y - 1), amber);
++        wm->font()->PutString(screen, pos + ivec2(1), text, black);
++        wm->font()->PutString(screen, pos, text, pal->brightest(1));
++        present_framebuffer();
++        screen->PutImage(saved, ivec2(0));
++        delete saved;
++    }
++}
++
+ void menu_handler(Event &ev, InputManager *inm)
+ {
+     switch (ev.type)
+@@ -414,7 +468,7 @@ void menu_handler(Event &ev, InputManager *inm)
+
+                 if (demo_man.is_automatic_recording())
+                     demo_man.set_state(demo_manager::NORMAL);
+-                the_game->load_level(level_file);
++                load_menu_level(level_file);
+                 the_game->set_state(RUN_STATE);
+                 view *v;
+                 for (v = player_list; v; v = v->next)
+@@ -456,7 +510,7 @@ void menu_handler(Event &ev, InputManager *inm)
+                     char name[255];
+                     sprintf(name, "%ssave%04d.spe", get_save_filename_prefix(), got_level);
+
+-                    the_game->load_level(name);
++                    load_menu_level(name);
+                     the_game->set_state(RUN_STATE);
+
+                     settings.quick_load = name; //AR
+@@ -683,7 +737,7 @@ void main_menu()
+     list->area(icon_x1, icon_y1, icon_x2, icon_y2);
+     const int button_w = icon_x2 - icon_x1 + 1;
+     const int button_h = icon_y2 - icon_y1 + 1;
+-    const int padding_x = settings.hires ? 2 : 1;
++    const int padding_x = (settings.hires ? 2 : 1) + crt_inset(xres);
+
+     auto icon_column = [](const ifield *button) {
+         switch (button->id)
+@@ -785,13 +839,15 @@ void main_menu()
+             do
+             {
+                 get_menu_event(ev);
++                // Update hover before another controller report can replace the motion.
++                inm->handle_event(ev, NULL);
+             } while (ev.type == EV_MOUSE_MOVE && wm->IsPending());
+-            inm->handle_event(ev, NULL);
+             if (ev.type == EV_KEY && ev.key == JK_ESC && current_level)
+                 wm->PushMessage(ID_RETURN);
+
+             menu_handler(ev, inm);
+-            start.get_time();
++            // Neutral axis reports from the virtual pad are not user activity.
++            if (ev.type != EV_SPURIOUS) start.get_time();
+
+             wm->flush_screen();
+         }
+@@ -805,8 +861,11 @@ void main_menu()
+         {
+             if (audio_settings_window)
+                 start.get_time();
+-            else if (settings.menu_demos && !the_game->multiplayer_menu_active())
++            else if (settings.menu_demos && !current_level && the_game->state == MENU_STATE &&
++                     demo_man.current_state() == demo_manager::NORMAL && !the_game->multiplayer_menu_active() &&
++                     !application_quit_requested() && !net_game_active())
+             {
++                start.get_time(); // A missing file must not spin or dismiss the menu.
+                 if (!current_demo)
+                 {
+                     LSymbol *d = LSymbol::FindOrCreate("demos");
+@@ -815,9 +874,19 @@ void main_menu()
+                 }
+                 if (current_demo)
+                 {
+-                    demo_man.set_state(demo_manager::PLAYING, lstring_value(CAR(current_demo)));
+-                    stop_menu = 1;
++                    const std::string path(lstring_value(CAR(current_demo)));
+                     current_demo = CDR(current_demo);
++                    pad_ui::attract = true;
++                    if (demo_man.set_state(demo_manager::PLAYING, path.c_str()))
++                    {
++                        fprintf(stderr,"Attract: playing %s\n",path.c_str());
++                        stop_menu = 1;
++                    }
++                    else
++                    {
++                        pad_ui::attract = false;
++                        fprintf(stderr,"Attract: unavailable %s\n",path.c_str());
++                    }
+                 }
+             }
+         }
+diff --git a/src/ui/menu.h b/src/ui/menu.h
+index 493b2f2..c97738c 100644
+--- a/src/ui/menu.h
++++ b/src/ui/menu.h
+@@ -18,5 +18,6 @@ class Event;
+ bool update_multiplayer_menu();
+ void get_menu_event(Event &event);
+ void main_menu();
++void present_game_notice(const char *text);
+
+ #endif
+diff --git a/src/ui/multiplayer.cpp b/src/ui/multiplayer.cpp
+index 7b21f51..2117638 100644
+--- a/src/ui/multiplayer.cpp
++++ b/src/ui/multiplayer.cpp
+@@ -28,8 +28,7 @@
+ #include "dev.h"
+
+ #include "net/sock.h"
+-#include <SDL3/SDL_filesystem.h>
+-#include <SDL3/SDL_timer.h>
++#include "config.h"
+ #include <vector>
+ #include <algorithm>
+ #include <cctype>
+diff --git a/src/ui/statbar.cpp b/src/ui/statbar.cpp
+index 7d6fced..12bc7aa 100644
+--- a/src/ui/statbar.cpp
++++ b/src/ui/statbar.cpp
+@@ -13,6 +13,7 @@
+ #endif
+
+ #include "common.h"
++#include "crt.h"
+
+ #include "sbar.h"
+ #include "view.h"
+@@ -117,7 +118,7 @@ void status_bar::redraw(image *screen)
+             sb_h = (small_render ? sb->Size().y * 2 : sb->Size().y);
+
+         // status bar x & y position
+-        int sx = xres / 2 - sb_w / 2, sy = yres - sb_h;
++        int sx = xres / 2 - sb_w / 2, sy = yres - sb_h - crt_inset(yres);
+
+         // weapon x offset, and x add increment
+         int wx = small_render ? 80 : 40, wa = small_render ? 34 * 2 : 34;
+@@ -204,8 +205,8 @@ void status_bar::area(int &x1, int &y1, int &x2, int &y2)
+
+     x1 = xres / 2 - sb_w / 2;
+     x2 = xres / 2 + sb_w / 2;
+-    y1 = yres - sb_h;
+-    y2 = yres;
++    y2 = yres - crt_inset(yres);
++    y1 = y2 - sb_h;
+ }
+
+ bool status_bar::is_visible()
+@@ -289,7 +290,7 @@ void status_bar::draw_update()
+         else if (changed_cursor)
+         {
+             if (!(dev & EDIT_MODE))
+-                wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(8, 8));
++                wm->SetMouseShape(cache.img(c_target)->copy(), ivec2(8, 8), true);
+             else
+                 wm->SetMouseShape(cache.img(c_normal)->copy(), ivec2(1, 1));
+             changed_cursor = 0;
+diff --git a/src/ui/video_settings.cpp b/src/ui/video_settings.cpp
+index 3804f1b..90b53c0 100644
+--- a/src/ui/video_settings.cpp
++++ b/src/ui/video_settings.cpp
+@@ -30,6 +30,8 @@
+ #include "cache.h"
+ #include "video_settings.h"
+ #include "menu.h"
++#include "pad_ui.h"
++#include "enhancement_options.h"
+
+ //AR
+ #include "sdlport/setup.h"
+@@ -67,9 +69,9 @@ class gamma_slider : public scroller
+         return min_gamma + sx * gamma_step;
+     }
+
+-    void reset(image *screen)
++    void set_gamma(double gamma, image *screen)
+     {
+-        set_x(step_for_gamma(1.0), screen);
++        set_x(step_for_gamma(gamma), screen);
+     }
+
+     void scroll_event(int newx, image *screen) override
+@@ -129,6 +131,92 @@ static char const *lang_string(char const *symbol)
+     return lstring_value(v->GetValue());
+ }
+
++#include "enhancements_ui.h"
++
++// The first launch commits here. When opened from Display Options the
++// result remains a preview until the player confirms the parent dialog.
++void pad_ui::calibrate_gamma(bool onboarding)
++{
++    const double initial = settings.gamma;
++    int step = std::clamp(int(std::lround(initial * 20)), 10, 40);
++    const int fw = wm->font()->Size().x, fh = wm->font()->Size().y;
++    const int w = std::min(xres-28, std::max(248, 29*fw + 16));
++    const int h = std::min(yres-40, 98 + 5*fh);
++    const int x = Jwindow::left_border(), y = Jwindow::top_border();
++    Jwindow *panel = wm->CreateWindow(ivec2((xres-w-x-Jwindow::right_border())/2,
++                                     (yres-h-y-Jwindow::bottom_border())/2),
++                                     ivec2(w,h),nullptr,"Display calibration");
++    panel->freeze();
++    auto *screen = panel->m_surf;
++    auto gray = [](int v){return pal->find_closest(v,v,v);};
++    int black = gray(0), white = gray(255), amber = pal->find_closest(255,183,81);
++    auto line = [&](int row, const char *s, int color) {
++        const int width = int(strlen(s))*fw;
++        wm->font()->PutString(screen, ivec2(x+std::max(2,(w-width)/2),y+row), s, color);
++    };
++    bool failed=false;
++    auto draw = [&] {
++        settings.gamma = step / 20.0;
++        pal->load();
++        screen->Bar(ivec2(x,y),ivec2(x+w-1,y+h-1),black);
++        line(6,"Adjust until the left bar", white);
++        line(7+fh,"is just visible.",white);
++        const int top=13+2*fh, bottom=h-4*fh-27;
++        const int shades[]={12,24,40,64,96,136,188,244};
++        for(int i=0;i<8;i++)
++            screen->Bar(ivec2(x+12+(w-24)*i/8,y+top),ivec2(x+8+(w-24)*(i+1)/8,y+bottom),
++                        gray(shades[i]));
++        char value[40];
++        snprintf(value,sizeof(value),"<  Gamma %.2f  >",settings.gamma);
++        line(bottom+6,value,amber);
++        const int left=x+17, span=w-35, center=left+span*(step-10)/30;
++        const int rail=y+bottom+fh+12;
++        screen->Bar(ivec2(left,rail),ivec2(left+span,rail+1),gray(85));
++        screen->Bar(ivec2(left,rail),ivec2(center,rail+1),amber);
++        screen->Bar(ivec2(center-2,rail-3),ivec2(center+2,rail+4),white);
++        line(h-2*fh-10, failed?"Save failed. Try again.":"Left / Right    X Reset",white);
++        line(h-fh-5, onboarding?"A Save    B Skip":"A Preview    B Cancel",amber);
++        screen->AddDirty(ivec2(0),panel->m_size);
++        wm->flush_screen();
++    };
++    calibrating=true;
++    draw();
++    bool accepted=false;
++    while (!application_quit_requested())
++    {
++        Event ev;
++        wm->Get(ev);
++        if (ev.type == EV_QUIT) break;
++        if (ev.type != EV_KEY) continue;
++        if (ev.key == JK_LEFT) step = std::max(step-1,10);
++        else if (ev.key == JK_RIGHT) step = std::min(step+1,40);
++        else if (ev.key == 'x') step=20;
++        else if (ev.key == JK_ENTER || ev.key == JK_ESC)
++        {
++            if (ev.key == JK_ESC) settings.gamma = initial;
++            if (onboarding)
++            {
++                settings.gamma_setup = false;
++                if (!settings.Save())
++                {
++                    settings.gamma_setup = true;
++                    failed = true;
++                    if (ev.key == JK_ENTER) { draw(); continue; }
++                }
++            }
++            accepted = true;
++            break;
++        }
++        else continue;
++        draw();
++    }
++    if (!accepted) settings.gamma = initial;
++    calibrating=false;
++    wm->close_window(panel);
++    pal->load();
++    wm->flush_screen();
++}
++
+ void show_video_settings(palette *pal)
+ {
+     const double original_gamma = settings.gamma;
+@@ -154,7 +242,8 @@ void show_video_settings(palette *pal)
+     const int gamma_value_y = client_top + gamma_label_y;
+     const int default_y = gamma_label_y - 4;
+     const int gamma_y = padding + font_height + 10;
+-    const int mode_label_y = gamma_y + font_height + 4 + 12 + section_gap;
++    const int check_y = gamma_y + font_height + 18;
++    const int mode_label_y = check_y + font_height + 6 + section_gap;
+     const int mode_y = mode_label_y + font_height + 5;
+     const int ok_y = mode_y + 2 * (font_height + 1) + 12;
+     const int client_bottom = ok_y + cache.img(ok_button)->Size().y + 10 + padding;
+@@ -165,13 +254,17 @@ void show_video_settings(palette *pal)
+     const int ok_width = cache.img(ok_button)->Size().x + 7;
+     const int default_x = client_left + client_width - padding - default_width - 3;
+     const int gamma_value_x = default_x - padding - 4 * font_width;
+-    const int ok_x = client_left + (client_width - ok_width) / 2;
++    const int ok_x = client_left + client_width - ok_width - padding;
+
+     info_field *labels =
+         new info_field(client_left + 2, mode_label_y, ID_NULL, lang_string("video_mode_msg"),
+                        new info_field(client_left + 2, gamma_label_y, ID_NULL, lang_string("gamma_msg"), nullptr));
+     button *ok = new button(ok_x, ok_y, ID_GAMMA_OK, cache.img(ok_button), labels);
+-    button *reset = new button(default_x, default_y, ID_GAMMA_DEFAULT, default_label, ok);
++    button *fx = new button(client_left+padding,ok_y,pad_ui::open_effects,"Enhancements (Y)",ok);
++    fx->set_momentary();
++    button *check = new button(content_x,check_y,pad_ui::open_gamma,"Calibrate (X)",fx);
++    check->set_momentary();
++    button *reset = new button(default_x, default_y, ID_GAMMA_DEFAULT, default_label, check);
+     reset->set_momentary();
+     char *mode_labels[] = {const_cast<char *>(windowed_label), const_cast<char *>(fullscreen_label)};
+     video_mode_picker *mode_picker = new video_mode_picker(content_x, mode_y, ID_VIDEO_MODE_PICKER,
+@@ -188,6 +281,7 @@ void show_video_settings(palette *pal)
+
+     Event event;
+     wm->flush_screen();
++    pad_ui::display=true;
+     while (!abort_menu && !application_quit_requested())
+     {
+         do
+@@ -199,9 +293,21 @@ void show_video_settings(palette *pal)
+         {
+             abort_menu = true;
+         }
++        else if (event.type == EV_MESSAGE && event.message.id == pad_ui::open_effects)
++        {
++            show_enhancements(pal);
++            window->redraw();
++        }
+         else if (event.type == EV_MESSAGE && event.message.id == ID_GAMMA_DEFAULT)
+         {
+-            slider->reset(window->m_surf);
++            slider->set_gamma(1.0,window->m_surf);
++        }
++        else if ((event.type == EV_MESSAGE && event.message.id == pad_ui::open_gamma) ||
++                 (event.type == EV_KEY && event.key == 'x'))
++        {
++            pad_ui::calibrate_gamma(false);
++            slider->set_gamma(settings.gamma, window->m_surf);
++            window->redraw();
+         }
+         else if (event.type == EV_MESSAGE && event.message.id == ID_GAMMA_OK)
+         {
+@@ -211,6 +317,7 @@ void show_video_settings(palette *pal)
+         wm->flush_screen();
+     }
+
++    pad_ui::display=false;
+     const double selected_gamma = slider->value();
+     const bool fullscreen = mode_picker->get_selection() != 0;
+     wm->close_window(window);
+@@ -223,7 +330,7 @@ void show_video_settings(palette *pal)
+     else
+     {
+         settings.gamma = selected_gamma;
+-        if (video_set_fullscreen(fullscreen))
++        if (fullscreen == settings.fullscreen || video_set_fullscreen(fullscreen))
+             settings.SetFullscreen(fullscreen);
+         else
+             std::cerr << "Failed to apply fullscreen mode\n";

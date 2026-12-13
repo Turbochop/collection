@@ -198,6 +198,9 @@ static const game GAMES[] = {
      * data folder on the SD card; the package's run.sh starts his */
     { "super-geometry-dust", "Super Geometry Dust", "super-geometry-dust", "run", "source.txt", "Turbochop's port",
       { "SuperGeometryDust-pinedra" }, { "Free download" }, "", "Turbochop's release, from GitHub", NULL, NULL },
+    { "abuse", "Abuse", "abuse", "run", "abuse-full", "Abuse 1.0.9",
+      { "abuse.lsp", "data/abuse.lsp" }, { "Full game", "Full game" }, "",
+      "abuse.lsp and the rest of the 1.0.9 game files", NULL, NULL },
     /* Eclipse Software's Tyrian (1995), freeware since 2004 (2.1): Get the game downloads it (install.c's
      * DEMOS), and Tyrian 2000's files work too. OpenTyrian plays it (ports/tyrian) */
     { "tyrian", "Tyrian", "tyrian", "run", "opentyrian", "OpenTyrian",
@@ -3117,7 +3120,8 @@ static int own_240(int g)
 #ifdef PND_OVERLAY
 #include "overlay/config_own_240.inc"
 #endif
-    return !strcmp(GAMES[g].id, "cavestory") || !strcmp(GAMES[g].id, "tyrian");
+    return !strcmp(GAMES[g].id, "cavestory") || !strcmp(GAMES[g].id, "tyrian")
+           || !strcmp(GAMES[g].id, "abuse");
 }
 
 /* a game's window: the size the game keeps in its own configuration (gamecfg.c), else Pinedra's
@@ -3142,6 +3146,8 @@ static int res_ok(int g, int k)
     if (!strcmp(GAMES[g].id, "cavestory"))
         return !strcmp(RES[k], "640x480") || !strcmp(RES[k], "960x540") || !strcmp(RES[k], "960x720")
                || !strcmp(RES[k], "1280x720");
+    if (!strcmp(GAMES[g].id, "abuse"))
+        return !strcmp(RES[k], "640x480");
     /* Tyrian: its 320 x 200 picture enlarged in whole steps, centred: twice in 640 x 480, three times in
      * 960 x 720 and 1280 x 720 */
     if (!strcmp(GAMES[g].id, "tyrian"))
@@ -3199,7 +3205,7 @@ static void size_scan(int g)
  * Textures, a switch for every game that is not 16 bits anyway */
 static int set_own(int g)
 {
-    static const char *none[] = { "duke3d", "cavestory" };
+    static const char *none[] = { "duke3d", "cavestory", "abuse" };
     const char *id = GAMES[g].id;
     if (!strcmp(id, "q3") || !strcmp(id, "teamarena"))
         return SET_DL;
@@ -7188,6 +7194,9 @@ static const struct { const char *id, *text; } DESCS[] = {
              "engine, with a story and music of their own. Map packs made for Doom II work here too: put their .wad "
              "files into the addons folder in Doom's games folder (games/pinedra/doom/addons), then pick one under "
              "Selected Add-on in the settings." },
+    { "abuse", "Crack dot Com's side-scrolling action game. Move with the left stick or D-pad and aim "
+               "with the right stick. Get the game downloads the files from the Abuse 1.0.9 release. "
+               "Adjust the effects in Display Options, Enhancements." },
     { "tyrian", "Eclipse Software's 1995 vertical shooter: between levels its pilot buys and upgrades the ship, "
                 "with a story, a shop and dozens of weapons. Get the game downloads the freeware Tyrian 2.1. The game "
                 "runs at 35 frames a second, so a Frame rate of 70 fps scrolls smoothest if your screen takes it." },

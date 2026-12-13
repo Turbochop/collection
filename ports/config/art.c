@@ -913,6 +913,8 @@ static const recipe RECIPES[] = {
     { "cavestory", SP_NONE, { { "", "data/bkMoon.pbm", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_STRETCH },
               { "", "data/Title.pbm", K_PIC, NULL, NULL, { 0.0f, 0.0f, 0.43f, 0.69f }, { 0.12f, 0.06f, 0.88f, 0.40f },
                 FIT_CONTAIN } } },
+    { "abuse", SP_NONE, { { "", "icon.bmp", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_CONTAIN },
+                          { "", "data/icon.bmp", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_CONTAIN } } },
     /* Tyrian: the painting of the player's ship in flight that the freeware's ship editor shows */
     { "tyrian", SP_NONE, { { "", "tshp2.pcx", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_STRETCH } } },
     /* GLExcess (0.25.0): the demo's title, the blue face with its logo (data/logoxs.raw, 512 x 512) */

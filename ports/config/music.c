@@ -818,6 +818,7 @@ static const struct { const char *id, *src; } SRC[] = {
     { "glexcess", "d music" },
     /* Ikaruga (hust's port): the arcade disc's files, unpacked by the game at its first start */
     { "ikaruga", "i data/romfs" },
+    { "abuse", "d music/fluidr3|data/music/fluidr3|music|data/music" },
     /* Tyrian: the freeware's or Tyrian 2000's songs, its folder tyrian21 too where a player copied it whole */
     { "tyrian", "t music.mus|tyrian21/music.mus" },
 #ifdef PND_OVERLAY

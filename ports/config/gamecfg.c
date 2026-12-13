@@ -46,6 +46,8 @@ typedef struct {
 
 #define Q2(id, d) { id, { d "/config.cfg" }, CVAR, "set ", "r_customwidth", "r_customheight", "r_mode", Q2MODES, N(Q2MODES), 0 }
 #define Q3(id, f) { id, { f }, CVAR, "seta ", "r_customwidth", "r_customheight", "r_mode", Q3MODES, N(Q3MODES), 0 }
+/* Abuse has a fixed output size. Leave its separate gameplay framebuffer and
+ * player settings in saves/settings.toml to the engine. */
 static const gcfg CFGS[] = {
     { "quake", { "id1/config.cfg" }, CVAR, "", "vid_width", "vid_height", NULL, NULL, 0, 0 },
     { "armagon", { "hipnotic/config.cfg" }, CVAR, "", "vid_width", "vid_height", NULL, NULL, 0, 0 },

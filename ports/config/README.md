@@ -19,9 +19,10 @@ CRT shows it whole) or at 1280 x 720 on HDMI.
 - **Free downloads.** Get the demo and Get the game download shareware and freeware from their original
   hosts and check each file's SHA-256 (the shareware episodes of Quake, Doom, Heretic and Duke Nukem 3D,
   the Quake III Arena demo, Cave Story, GLExcess's textures and soundtrack). Ports by others are
-  downloaded from their authors' GitHub at the pinned release and installed by the author's own setup.
+  downloaded from their authors' releases at the pinned version and installed by the author's own setup.
 - **The ports' new releases.** At its start Collection asks GitHub's API for the latest release of
-  each port it installs from its author's GitHub, gibletto's two and hust's Ikaruga (`ghrel.h`: a tag
+  each port it installs from its author's release, gibletto's two and hust's two (hust's: their archive.org
+  item's `latest.txt`, a line as `source.txt`'s, `ia_latest`; gibletto's: `ghrel.h`, a tag
   may start with a "v", which it reads without; in the background, a call each, only with a certificate list:
   update_all's, else the one Pinedra ships, `pinedra/cacert.pem`). Without an answer (a MiSTer just
   switched on may have no network or no clock yet) it asks again every minute until GitHub answers, then

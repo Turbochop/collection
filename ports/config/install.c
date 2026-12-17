@@ -225,6 +225,14 @@ static const rule IKARUGA[] = {
     R("", "ikaruga.zip", "roms/ikaruga", 1, 1, PAK_ANY, NULL, NULL),
     R("", "317-5081-jpn.pic", "roms/ikaruga", 0, 1, PAK_ANY, NULL, NULL),
 };
+/* hust's Under Defeat, as Ikaruga: MAME's undefeat set, gdl-0035.chd with undefeat.zip (the PIC, and the NAOMI's
+ * BIOS and default settings EEPROM the game takes from it), into roms/undefeat, both needed; the PIC by itself
+ * (317-5117-jpn.pic) along when it is there */
+static const rule UNDERDEFEAT[] = {
+    R("", "gdl-0035.chd", "roms/undefeat", 1, 1, PAK_ANY, NULL, NULL),
+    R("", "undefeat.zip", "roms/undefeat", 1, 1, PAK_ANY, NULL, NULL),
+    R("", "317-5117-jpn.pic", "roms/undefeat", 0, 1, PAK_ANY, NULL, NULL),
+};
 /* Doom: the registered game's or The Ultimate Doom's one file, wherever it lies, in lower case as
  * run.sh looks for it (the shareware's doom1.wad is Get the demo's). The add-ons the 2024 edition
  * (GOG's and Steam's DOOM + DOOM II) has beside the games go into addons/ of the data folder,
@@ -350,6 +358,8 @@ static const game_rules GAMES[] = {
       "Capcom.vs.SNK.2.-.Millionaire.Fighting.2001.English.v1.2.dcp"),
     G("ikaruga", IKARUGA, -1, "Ikaruga needs the arcade's GD-ROM as MAME's ikaruga set has it: gdl-0010.chd and "
       "ikaruga.zip, both.", "gdl-0010.chd and ikaruga.zip"),
+    G("underdefeat", UNDERDEFEAT, -1, "Under Defeat needs the arcade's GD-ROM as MAME's undefeat set has it: "
+      "gdl-0035.chd and undefeat.zip, both.", "gdl-0035.chd and undefeat.zip"),
     GS("openlara", TR, GOG_TR, "Tomb Raider (1996) is on GOG and Steam (Tomb Raider I).",
       "GAME.GOG and GAME.DAT (the CD image, plus 02.mp3 to 10.mp3 for the music), or the CD's DATA and FMV folders"),
     G("homeworld", HOMEWORLD, 2, "Homeworld is sold in the Homeworld Remastered Collection on GOG and Steam, which "

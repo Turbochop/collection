@@ -2,14 +2,14 @@
 
 hust's port of Treasure's 2001 NAOMI shooter: the arcade version's program turned back from its machine code
 into C and built to run natively, without emulating the arcade board. On the MiSTer it runs on the ARM and
-draws through the Pinedra driver. hust maintains it in their own repository, and Pinedra Collection offers
-its MiSTer package as released. Nothing of it is built, changed or carried here.
+draws through the Pinedra driver. hust maintains it and releases it on archive.org, and Pinedra Collection
+offers its MiSTer package as released. Nothing of it is built, changed or carried here.
 
 ## Upstream
 
-- <https://github.com/hellothere96/ikaruga-mister>, by hust. Licence: AGPL 3.
-- The release Pinedra Collection installs: `VERSION` here (0.2.2, the release's tag `0.2.2`), its MiSTer
-  package `ikaruga-mister-VERSION.tar.gz` from the release's assets, pinned by its SHA-256 in `build.sh`.
+- <https://archive.org/details/ikaruga-mister>, by hust. Licence: AGPL 3.
+- The release Pinedra Collection installs: `VERSION` here (0.3), its MiSTer package
+  `ikaruga-mister-VERSION.tar.gz` from that item, pinned by its SHA-256 in `build.sh`.
 - From 0.2.2 the package also installs `games/ikaruga/bin/ikaruga-music`, which plays the game's music without
   the game: the Music Player runs it for Ikaruga's pieces (`ports/config/music.c`, `scan_ika`).
 
@@ -20,14 +20,11 @@ its MiSTer package as released. Nothing of it is built, changed or carried here.
 | `VERSION` | The version of the release that the catalogue names |
 | `build.sh` | The SHA-256 pinned for the release's MiSTer package |
 
-`build.sh` uses `ports/mvc2/fetch.sh`, as gibletto's ports do. Releases from 0.2.2 on are tagged by the version
-alone (`0.2.2`), as gibletto's are, so the pin needs no `TAG` (0.2.1's tag was `v0.2.1`).
-
 ## Building
 
-`build.sh WORKDIR` (or `./build.sh work ikaruga` from the repository's top) asks GitHub's API for the
-release: the API names each asset's SHA-256 and size, so nothing is downloaded at build time. When GitHub
-names another SHA-256 than the pinned one, the build stops. Out: `WORKDIR/ikaruga-mister/` with `VERSION` and
+`build.sh WORKDIR` (or `./build.sh work ikaruga` from the repository's top) downloads the release's package
+from the archive.org item and checks it against the pinned SHA-256, as `ports/glexcess` fetches its files; a
+different file stops the build. Out: `WORKDIR/ikaruga-mister/` with `VERSION` and
 `source.txt` (`URL SHA256 SIZE`), for `/media/fat/pinedra/ikaruga/` on the MiSTer.
 
 ## How Pinedra Collection installs and starts it
@@ -41,6 +38,10 @@ As gibletto's ports (`ports/mvc2/README.md`):
   `/media/fat/games/ikaruga`, a menu entry under `_Other`, and the section `[Ikaruga Pinedra]` with
   `main=MiSTer_IKARUGA` in `MiSTer.ini`, of which it keeps a dated copy. It writes only the files its
   package lists (`games/ikaruga/MANIFEST`) and never touches the game data, `env.txt` or the saves.
+- **Updates.** While Pinedra Collection runs, it reads the item's `latest.txt`, a line as `source.txt`'s
+  (`URL SHA256 SIZE`) that hust replaces with each release (`config.c`, `ia_latest`). A newer release than the one
+  set up puts UPDATE on the game's picture and an Update button on its page, which downloads it from the item,
+  checks its SHA-256 and runs its setup. Settings, General, Check for updates Off asks nothing.
 - **Launch.** Pinedra Collection hands the daemon the game's shortcut, which loads Pinedra's core as
   "Ikaruga Pinedra"; the port's main program starts the game. `cores.txt` names it with the script `main`.
 - **Settings.** One version (the arcade game), so no Version row: the page has Analog video. The game's own

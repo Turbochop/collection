@@ -183,10 +183,13 @@ static const game GAMES[] = {
       { NULL }, { "Arcade or Dreamcast" }, "", "gdl-0007a.chd with cvs2gd.zip, or your Japanese disc's image",
       NULL, NULL },
     /* hust's port of Treasure's NAOMI shooter, its C turned back from the game's machine code, carried as
-     * gibletto's are (its author's release, downloaded from its GitHub at the install: source.txt; its own
-     * setup and MiSTer main). One version, the arcade game's: no Version row (main_set) */
+     * gibletto's are (its author's release, downloaded from its archive.org item at the install: source.txt; its
+     * own setup and MiSTer main). One version, the arcade game's: no Version row (main_set) */
     { "ikaruga", "Ikaruga", "ikaruga", "main", "source.txt", "hust's port",
       { NULL }, { "Arcade" }, "", "gdl-0010.chd with ikaruga.zip", NULL, NULL },
+    /* hust's port of G.Rev's NAOMI shooter, as his Ikaruga */
+    { "underdefeat", "Under Defeat", "underdefeat", "main", "source.txt", "hust's port",
+      { NULL }, { "Arcade" }, "", "gdl-0035.chd with undefeat.zip", NULL, NULL },
     /* Paolo Martella's OpenGL demo of 2001, its twelve scenes in a loop (ports/glexcess; 0.25.0,
      * treated like any other title): Get the game downloads its textures and its soundtrack from its
      * own site (install.c's DEMOS) into its data folder */
@@ -229,6 +232,8 @@ static const struct { const char *id, *core; } CORE_NAMES[] = {
     { "mvc2", "MVC2 Pinedra" }, { "cvs2", "CVS2 Pinedra" },
     /* hust's Ikaruga: its shortcut's setname, as its setup's MiSTer.ini section names it */
     { "ikaruga", "Ikaruga Pinedra" },
+    /* hust's Under Defeat: the same, its setup's [Under Defeat Pinedra] */
+    { "underdefeat", "Under Defeat Pinedra" },
 #ifdef PND_OVERLAY
 #include "overlay/config_core_names.inc"
 #endif
@@ -709,9 +714,14 @@ static const char *games_root(void)
 /* ---- gibletto's ports (0.21.0) -------------------------------------------------------------- */
 
 /* his games (GAMES' script "main"): installed by his own setup, started by his own MiSTer main; hust's
- * Ikaruga the same way (its setup modelled on his) */
-static int main_dir(const char *dir) { return !strcmp(dir, "mvc2") || !strcmp(dir, "cvs2") || !strcmp(dir, "ikaruga"); }
+ * Ikaruga and Under Defeat the same way (their setups modelled on his) */
+static int main_dir(const char *dir)
+{
+    return !strcmp(dir, "mvc2") || !strcmp(dir, "cvs2") || !strcmp(dir, "ikaruga") || !strcmp(dir, "underdefeat");
+}
 static int main_game(int g) { return main_dir(GAMES[g].dir); }
+/* hust's: their releases on archive.org (source.txt's address in their item; ia_latest) */
+static int ia_dir(const char *dir) { return !strcmp(dir, "ikaruga") || !strcmp(dir, "underdefeat"); }
 
 /* a port its author releases with his own setup, which Pinedra Collection runs (0.29.0: Turbochop's Super
  * Geometry Dust): the package names his release (DIR/source.txt: "URL SHA256 SIZE SETUP FATVAR"), Get the
@@ -737,6 +747,9 @@ static const main_ver MAIN_VERS[] = {
      * the GD-ROM is no longer needed: games/ikaruga/ikaruga-pinedra) */
     { "ikaruga", "Arcade", "arcade", "roms/ikaruga", "gdl-0010.chd" },
     { "ikaruga", "Arcade", "arcade", "data", "main.bin" },
+    /* Under Defeat: the same, MAME's undefeat set in roms/undefeat */
+    { "underdefeat", "Arcade", "arcade", "roms/undefeat", "gdl-0035.chd" },
+    { "underdefeat", "Arcade", "arcade", "data", "main.bin" },
 };
 #define NMAIN_VERS ((int)(sizeof MAIN_VERS / sizeof MAIN_VERS[0]))
 
@@ -3339,6 +3352,9 @@ static int main_rows(int g, int *rows)
          * where the OSD's take effect at the next (Reset game) */
         rows[n++] = SET_RES_MAIN, rows[n++] = SET_SCAN, rows[n++] = SET_IKA_TEX, rows[n++] = SET_IKA_CHAIN;
         rows[n++] = SET_IKA_MIPS, rows[n++] = SET_IKA_ROTATE, rows[n++] = SET_IKA_FLIP, rows[n++] = SET_IKA_SCALE;
+    } else if (!strcmp(GAMES[g].id, "underdefeat")) {
+        /* Under Defeat: Analog video alone; its Resolution and the rest are its OSD's options */
+        rows[n++] = SET_SCAN;
     }
     return n;
 }
@@ -4749,6 +4765,8 @@ static int main_setup(int g)
     /* the dialog names the repository: github.com/OWNER/REPO */
     const char *gh = strstr(url, "github.com/"), *rel = gh ? strstr(gh, "/releases/") : NULL;
     snprintf(eng_from, sizeof eng_from, "%.*s", rel ? (int)(rel - gh) : 60, gh ? gh : url);
+    if (!gh && !strncmp(url, "https://archive.org/download/", 29))    /* hust's: archive.org/details/ITEM */
+        snprintf(eng_from, sizeof eng_from, "archive.org/details/%.*s", (int)strcspn(url + 29, "/"), url + 29);
     snprintf(tmp, sizeof tmp, "/tmp/pinedra-%s", d);
     char *rm[] = { "rm", "-rf", tmp, NULL };
     eng_run(rm, NULL, NULL);
@@ -4839,6 +4857,65 @@ static const char *curl_why(int rc)
  * (curl_why), once a cause, and each release learnt */
 #define GL_RETRY 60.0
 #define GL_AGAIN 900.0
+
+/* hust's ports (ia_dir): their latest release, named by their archive.org item's latest.txt, a line as source.txt's
+ * ("URL SHA256 SIZE") that he replaces with each release: the package's address in the same item, named
+ * DIR-mister-VERSION.tar.gz. A newer one than the one known goes in place for the page (gl_cur), without notes.
+ * The time to ask again: in 15 minutes, in a minute when no answer came */
+static double ia_latest(int g, const char *src, const char *pem, double t, int *last_rc)
+{
+    char lt[700], out[300], name[200];
+    const char *ie = strchr(src + 29, '/');      /* src: https://archive.org/download/ITEM/... */
+    gh_asset a;
+    memset(&a, 0, sizeof a);
+    if (!ie)
+        return -1;
+    snprintf(lt, sizeof lt, "%.*slatest.txt", (int)(ie + 1 - src), src);
+    snprintf(out, sizeof out, "/tmp/pinedra-latest-%s.txt", GAMES[g].dir);
+    char *get[] = { "curl", "-fsSL", "--connect-timeout", "8", "--max-time", "20", "--cacert", (char *)pem,
+                    "-o", out, lt, NULL };
+    int rc = eng_run(get, NULL, NULL);
+    FILE *f = rc == 0 ? fopen(out, "r") : NULL;
+    int ok = f && fscanf(f, "%599s %64s %lld", a.url, a.sha, &a.size) == 3;
+    if (f)
+        fclose(f);
+    unlink(out);
+    /* in the same item, named DIR-mister-VERSION.tar.gz: the version from the name */
+    size_t il = (size_t)(ie + 1 - src), nl = (size_t)snprintf(name, sizeof name, "%s-mister-", GAMES[g].dir);
+    const char *v = a.url + il + nl;
+    size_t vl = ok && !strncmp(a.url, src, il) && !strncmp(a.url + il, name, nl) ? strlen(v) : 0;
+    ok = vl > 7 && vl - 7 < sizeof a.tag && !strcmp(v + vl - 7, ".tar.gz") && strlen(a.sha) == 64 && a.size > 0;
+    if (ok) {
+        snprintf(a.tag, sizeof a.tag, "%.*s", (int)(vl - 7), v);
+        ok = gh_is_version(a.tag);
+    }
+    if (ok) {
+        const gl_rel *cur = gl_of(g);
+        gl_rel *r = !cur || strcmp(cur->a.tag, a.tag) ? malloc(sizeof *r) : NULL;
+        if (r) {
+            r->a = a, r->notes = NULL;
+            for (int h = 0; h < NGAMES; h++)
+                if (main_game(h) && !strcmp(GAMES[h].dir, GAMES[g].dir))
+                    atomic_store(&gl_cur[h], r);
+            printf("%s: the latest release on archive.org is %s%s\n", GAMES[g].dir, a.tag,
+                   cur ? " (new while Collection runs)" : "");
+        }
+        last_rc[g] = 0;
+    } else if (rc == 0 || rc == 22) {           /* (22: no latest.txt in the item) */
+        if (last_rc[g] != -2)
+            printf("%s: the archive.org item's latest.txt names no MiSTer package of it\n", GAMES[g].dir);
+        last_rc[g] = -2;
+    } else {
+        if (rc != last_rc[g])
+            printf("%s: no answer from archive.org (curl %d: %s), asked again in a minute\n", GAMES[g].dir, rc,
+                   curl_why(rc));
+        last_rc[g] = rc;
+        fflush(stdout);
+        return t + GL_RETRY;
+    }
+    fflush(stdout);
+    return t + GL_AGAIN;
+}
 
 /* gibletto's port set up by his own setup while Pinedra's folder for it (DIR/source.txt, the address of his
  * repository, and VERSION) is not there (0.33.1): an offline install keeps a game's files in its package until
@@ -4932,6 +5009,16 @@ static void *gl_thread(void *arg)
             int n = f ? fscanf(f, "%599s", url) : 0;
             if (f)
                 fclose(f);
+            /* hust's ports: their archive.org item asked instead (ia_latest) */
+            if (n == 1 && ia_dir(GAMES[g].dir) && !strncmp(url, "https://archive.org/download/", 29)) {
+                double when = ia_latest(g, url, pem, t, last_rc);
+                for (int h = 0; h < NGAMES; h++)
+                    if (main_game(h) && !strcmp(GAMES[h].dir, GAMES[g].dir))
+                        next[h] = when, last_rc[h] = last_rc[g];
+                if (when > 0)
+                    soon = fmin(soon, when);
+                continue;
+            }
             const char *rel = n == 1 && !strncmp(url, "https://github.com/", 19) ? strstr(url + 19, "/releases/") : NULL;
             if (!rel || rel - url - 19 >= (long)sizeof repo) {
                 /* no GitHub address (0.33.1: said so, it was silent). Pinedra's folder not there (the port not
@@ -7098,7 +7185,14 @@ static const struct { const char *id, *text; } DESCS[] = {
                  "own copy of MAME's ikaruga set: gdl-0010.chd and ikaruga.zip. The first start unpacks the GD-ROM, "
                  "under a minute. Set the buttons once in the OSD, as for any core; the OSD also has the game's "
                  "Resolution and its picture options. Hold Start and Coin for two seconds to quit. hust's port: "
-                 "https://github.com/hellothere96/ikaruga-mister" },
+                 "https://archive.org/details/ikaruga-mister" },
+    { "underdefeat", "G.Rev's 2005 vertical shooter for the NAOMI arcade board: a helicopter gunship that turns to "
+                     "aim while it fires, through land, sea and air battles. hust's port turns the arcade game's "
+                     "program back into C, run natively on the MiSTer and drawn by Pinedra GPU, from your own copy of "
+                     "MAME's undefeat set: gdl-0035.chd and undefeat.zip. The first start unpacks the GD-ROM, a minute "
+                     "or two. Set the buttons once in the OSD, as for any core; the OSD also has the game's Resolution "
+                     "and its picture options. Hold Start and Coin for two seconds to quit. hust's port: "
+                     "https://archive.org/details/underdefeat-mister" },
     { "heretic", "Raven Software's 1994 dark-fantasy shooter on the Doom engine: an elf against the Serpent Riders, "
                  "with an inventory of magic artifacts, flight and looking up and down. Get the demo downloads the "
                  "shareware episode. The full game, Shadow of the Serpent Riders, comes from GOG's or Steam's Heretic "
@@ -7377,6 +7471,9 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
         char help[200], sz[32];
         if (gbtn == 1)
             snprintf(help, sizeof help, "Resolution, vsync, FPS counter and frame rate for this game.");
+        else if (gbtn == 2 && ia_dir(GAMES[g].dir))
+            snprintf(help, sizeof help, "Downloads %s %s from archive.org and updates %s with it (saves and settings "
+                     "stay).", GAMES[g].port, gl_of(g) ? gl_of(g)->a.tag : "?", gs[g].hver);
         else if (gbtn == 2)
             snprintf(help, sizeof help, "Downloads %s %s from GitHub and updates %s with it (saves and settings "
                      "stay).", GAMES[g].port, gl_of(g) ? gl_of(g)->a.tag : "?", gs[g].hver);
@@ -7386,9 +7483,15 @@ static void game_buttons(int g, float x, float y, float w, float a, float dt)
                                                          "it too, here and in the grid).");
         else if (kind == 1 && data_free(g) && gs[g].data < 0)
             snprintf(help, sizeof help, "Installs it from the Pinedra release, then starts it.");
+        else if (kind == 1 && main_older(g) && ia_dir(GAMES[g].dir))
+            snprintf(help, sizeof help, "Downloads %s %s from archive.org and updates %s with it (saves and settings "
+                     "stay).", GAMES[g].port, main_target(g), gs[g].hver);
         else if (kind == 1 && main_older(g))
             snprintf(help, sizeof help, "Downloads %s %s from GitHub and updates %s with it (saves and settings "
                      "stay).", GAMES[g].port, main_target(g), gs[g].hver);
+        else if (kind == 1 && main_game(g) && ia_dir(GAMES[g].dir) && !gs[g].installed && gs[g].avail && gs[g].data >= 0)
+            snprintf(help, sizeof help, "Downloads %s %s from archive.org and installs it, then starts the game.",
+                     GAMES[g].port, main_target(g));
         else if (kind == 1 && main_game(g) && !gs[g].installed && gs[g].avail && gs[g].data >= 0)
             snprintf(help, sizeof help, "Downloads %s %s from GitHub and installs it, then starts the game.",
                      GAMES[g].port, main_target(g));
@@ -9573,6 +9676,8 @@ static void engine_dialog(void)
     int ph = atomic_load(&eng_phase);
     if (st == 3)
         snprintf(msg, sizeof msg, "Couldn't install the engine data: %s", eng_err[0] ? eng_err : "it failed");
+    else if (ph == 1 && !strncmp(eng_from, "archive.org/", 12))         /* hust's ports */
+        snprintf(msg, sizeof msg, "Downloading the port from %s.", eng_from);
     else if (ph == 1)                   /* gibletto's ports: from his GitHub, then his setup */
         snprintf(msg, sizeof msg, "Downloading the port from its author's GitHub, %s.", eng_from);
     else if (ph == 2)

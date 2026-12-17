@@ -1,5 +1,5 @@
-# fetch.sh - sourced by ports/mvc2/build.sh, ports/cvs2/build.sh and ports/ikaruga/build.sh (W, NAME, REPO,
-# V, SHA set; TAG, the release's tag, when it is not V itself: Ikaruga's v0.2.1): the
+# fetch.sh - sourced by ports/mvc2/build.sh and ports/cvs2/build.sh (W, NAME, REPO, V, SHA set; TAG, the
+# release's tag, when it is not V itself): the
 # address and the SHA-256 pinned in build.sh checked against his release on GitHub (its API names each
 # file's SHA-256 and size: nothing is downloaded, so his downloads count only players' installs), then
 # only those go into the package (source.txt: "URL SHA256 SIZE"). Pinedra Collection downloads it from

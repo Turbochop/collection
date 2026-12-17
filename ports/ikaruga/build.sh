@@ -1,19 +1,27 @@
 #!/bin/bash
 # build.sh - Ikaruga, hust's port of Treasure's NAOMI game, for Pinedra's package as its author releases it.
 # Nothing is built or carried here, as for gibletto's ports (ports/mvc2): the package's ikaruga/ names the
-# MiSTer package of the release in VERSION, by its address on hust's GitHub and the SHA-256 pinned below,
-# and Pinedra Collection downloads it from there when a player installs the game and runs its setup with it.
+# MiSTer package of the release in VERSION, by its address on hust's archive.org item and the SHA-256 pinned
+# below, and Pinedra Collection downloads it from there when a player installs the game and runs its setup with it.
 #
 #     ports/ikaruga/build.sh WORKDIR
 #
 # Out: WORKDIR/ikaruga-mister/ with VERSION and source.txt ("URL SHA256 SIZE"), the pin checked against the
-# release (ports/mvc2/fetch.sh). The package is ikaruga-mister-VERSION.tar.gz, its tag the version alone from 0.2.2
-# on, as gibletto's (0.2.1's was v0.2.1). From 0.2.2 it carries games/ikaruga/bin/ikaruga-music for the Music Player.
+# release: the package downloaded from the item and its SHA-256 compared, as ports/glexcess fetches its files.
+# From 0.2.2 the package carries games/ikaruga/bin/ikaruga-music for the Music Player.
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$1"
 W=$(cd "$1" && pwd)
-NAME=ikaruga REPO=hellothere96/ikaruga-mister
 V=$(cat "$HERE/VERSION")
-SHA=6a471b68b87e91c2bbe758569cea4310fcfecc55990d04d85b235474c7aedc86      # ikaruga-mister-0.2.2.tar.gz
-. "$HERE/../mvc2/fetch.sh"
+SHA=4a0c3e56096057b24b741d55262cb5031893151690d34b0acc429199b16f506f      # ikaruga-mister-0.3.tar.gz
+PKG=ikaruga-mister-$V.tar.gz
+URL=https://archive.org/download/ikaruga-mister/$PKG
+[ -f "$W/$PKG" ] || curl -fsSL -m 300 -o "$W/$PKG" "$URL"
+echo "$SHA  $W/$PKG" | sha256sum -c --quiet
+O=$W/ikaruga-mister
+rm -rf "$O"
+mkdir -p "$O"
+echo "$URL $SHA $(wc -c < "$W/$PKG")" > "$O/source.txt"
+cp "$HERE/VERSION" "$O/VERSION"
+cat "$O/source.txt"

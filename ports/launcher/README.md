@@ -77,6 +77,12 @@ polling); at every core load it looks the core's name up in `cores.txt` and star
   them back, each thread it changed into its own class, with the threads and programs they started
   meanwhile. `all.cfg`'s `bg_idle=0` (Settings, CPU Activity, Other programs) leaves them as they are. In the benchmark of a game that keeps both cores busy, with a shell daemon
   that takes 15 to 19 % of a core, the frames over 33 ms in 30 seconds went from 138 to 1.
+- **The USB interrupt back on its core.** The MiSTer's USB controller interrupts the processor about
+  8,200 times a second while an input device is plugged in, all on core 0, where a game's own thread
+  runs. The driver (0.5.82 on) moves the interrupt to core 1 while that thread fills core 0, and puts it
+  back when the game ends. A game that is killed cannot, so at the next load of Pinedra Collection or
+  another core, and at its own end, the daemon writes the system's setting again
+  (`/proc/irq/N/smp_affinity`, both cores) when it finds another.
 - **Updates.** When update_all replaces the daemon, the new one takes over at the next core load with
   no program running.
 - **The boot line.** `--startup add|repair` puts the daemon's line first in `user-startup.sh`, right

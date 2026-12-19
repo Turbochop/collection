@@ -1,0 +1,53 @@
+diff --git a/src/game/stream/StreamScreen.cpp b/src/game/stream/StreamScreen.cpp
+index 61c71422c5b83b2fb02ea7cfc2a99d566b48cc08..987367afa681e0af9cd3983a65e507be7940071f 100644
+--- a/src/game/stream/StreamScreen.cpp
++++ b/src/game/stream/StreamScreen.cpp
+@@ -17,7 +17,6 @@ namespace Mdk::Game::Stream
+ {
+     using Engine::Platform::Capture;
+     using Engine::Platform::Key;
+-    using Engine::Platform::MenuKey;
+     using Engine::Platform::Visibility;
+     using Flow::Event;
+ 
+@@ -84,7 +83,7 @@ namespace Mdk::Game::Stream
+     Event StreamScreen::Frame(float elapsed, const std::optional<std::string>& screenshot)
+     {
+         auto& input = _ui.Input();
+-        if (input.WasPressed(MenuKey::Back))
++        if (input.PausePressed())
+         {
+             _flight->Stop();
+         }
+diff --git a/src/game/stream/StreamView.cpp b/src/game/stream/StreamView.cpp
+index 4c402d9cc6a6669283287756d3d3de5165d96323..cc4a64a10bbedcb344f62aa962b8d196d505e780 100644
+--- a/src/game/stream/StreamView.cpp
++++ b/src/game/stream/StreamView.cpp
+@@ -5,6 +5,7 @@
+ #include "core/DotNet.h"
+ #include "formats/Dti.h"
+ #include "game/Angles.h"
++#include "game/hud/HudLayout.h"
+ #include "game/kurt/FollowCamera.h"
+ #include "game/mods/CanvasImages.h"
+ 
+@@ -273,8 +274,8 @@ namespace Mdk::Game::Stream
+ 
+     void StreamView::DrawHealth(int health, int blink)
+     {
+-        auto width = _renderer.CanvasWidth();
+-        auto at = Vector2(width - (_panel.Size.X + PanelRight), Renderer::CanvasHeight - (_panel.Size.Y + PanelBottom));
++        const Hud::HudLayout hud(_renderer);
++        auto at = Vector2(hud.Width - (_panel.Size.X + PanelRight), hud.Height - (_panel.Size.Y + PanelBottom));
+         DrawImage(_panel, RectangleF(0.f, 0.f, _panel.Size.X, _panel.Size.Y), RectangleF(at.X, at.Y, _panel.Size.X, _panel.Size.Y));
+         if (health <= LowHealth && blink >= BlinkOn)
+         {
+@@ -295,7 +296,7 @@ namespace Mdk::Game::Stream
+ 
+     void StreamView::DrawImage(const Image& image, RectangleF source, RectangleF target)
+     {
+-        _renderer.DrawImage(image.Texture, _paletteId, image.Size, source, target, Vector4::One());
++        _renderer.DrawImage(image.Texture, _paletteId, image.Size, source, Hud::HudLayout(_renderer).ToCanvas(target), Vector4::One());
+     }
+ 
+     void StreamView::DrawFade(const Fade& fade)

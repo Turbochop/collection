@@ -1,0 +1,281 @@
+diff --git a/src/game/fall/FallHud.cpp b/src/game/fall/FallHud.cpp
+index a0fdba02343a161758480f05866a394d66116e44..17d2c0b35f3bc7aa6c9797fa1b2de4557e4921d2 100644
+--- a/src/game/fall/FallHud.cpp
++++ b/src/game/fall/FallHud.cpp
+@@ -5,6 +5,7 @@
+ #include "formats/Font.h"
+ #include "formats/SpriteAnimation.h"
+ #include "game/hud/FontView.h"
++#include "game/hud/HudLayout.h"
+ #include "game/hud/HudView.h"
+ #include "game/hud/Messages.h"
+ #include "game/mods/CanvasImages.h"
+@@ -53,17 +54,25 @@ namespace Mdk::Game::Fall
+     // Draws it; red (0-1) sizes the skull while Kurt dies.
+     void FallHud::Draw(int health, const Kurt::Inventory& inventory, Life life, float red)
+     {
+-        auto width = _renderer.CanvasWidth();
++        const Hud::HudLayout hud(_renderer);
+         if (life == Life::Dying)
+         {
+-            auto size = _skull.Size * MathF::Min(red * SkullGrowth, 1.f);
+-            DrawImage(_skull, Vector2(width / 2.f, ViewCentreY) - size / 2.f, size);
++            auto growth = MathF::Min(red * SkullGrowth, 1.f);
++#ifdef MDK_PINEDRA
++            auto x = MathF::Floor((hud.Width - _skull.Size.X) / 2.f);
++            auto y = MathF::Floor((hud.Height - _skull.Size.Y) / 2.f);
++            _renderer.DrawImage(_skull.Texture, _palette, _skull.Size, {0, 0, _skull.Size.X, _skull.Size.Y},
++                hud.ToCanvas({x, y, _skull.Size.X, _skull.Size.Y}), Vector4(1.f, 1.f, 1.f, growth));
++#else
++            auto size = _skull.Size * growth;
++            DrawImage(_skull, Vector2(hud.Width / 2.f, ViewCentreY) - size / 2.f, size);
++#endif
+         }
+ 
+-        Messages->Draw(width);
++        Messages->Draw(hud);
+ 
+         // The health panel at the bottom right; the number blinks when health is low.
+-        auto panel = Vector2(width - (_panel.Size.X + PanelRight), Engine::Render::Renderer::CanvasHeight - (_panel.Size.Y + PanelBottom));
++        auto panel = Vector2(hud.Width - (_panel.Size.X + PanelRight), hud.Height - (_panel.Size.Y + PanelBottom));
+         DrawImage(_panel, panel, _panel.Size);
+         if (health > LowHealth || _blink < BlinkOn)
+         {
+@@ -77,6 +86,7 @@ namespace Mdk::Game::Fall
+     void FallHud::DrawInventory(const Kurt::Inventory& inventory)
+     {
+         const auto& slots = inventory.Slots();
++        const Hud::HudLayout hud(_renderer);
+         for (auto i = 0; i < static_cast<int>(slots.size()); i++)
+         {
+             auto item = slots[i].Item;
+@@ -88,7 +98,7 @@ namespace Mdk::Game::Fall
+             }
+ 
+             const auto& icon = _icons[frame];
+-            auto anchor = IconAnchor() + Vector2(i * SlotStep, 0.f);
++            auto anchor = IconAnchor() + hud.SlotOffset(i, SlotStep, hud.Width - _panel.Size.X - PanelRight);
+             DrawImage(icon, anchor - Vector2(static_cast<float>(icon.HotspotX), static_cast<float>(icon.HotspotY)), icon.Size);
+             auto shown = item == Kurt::Inventory::Item::SuperChainGun ? inventory.SuperChainGun : count;
+             if (shown > 1)
+@@ -101,7 +111,7 @@ namespace Mdk::Game::Fall
+     void FallHud::DrawImage(const Image& image, Vector2 at, Vector2 size)
+     {
+         _renderer.DrawImage(image.Texture, _palette, image.Size, RectangleF(0.f, 0.f, image.Size.X, image.Size.Y),
+-            RectangleF(at.X, at.Y, size.X, size.Y), Vector4::One());
++            Hud::HudLayout(_renderer).ToCanvas({at.X, at.Y, size.X, size.Y}), Vector4::One());
+     }
+ 
+     // A number (at most 999) centred on at.X, 8-pixel digits (0x420bd0).
+@@ -112,7 +122,8 @@ namespace Mdk::Game::Fall
+         for (auto c : text)
+         {
+             auto source = RectangleF(static_cast<float>((c - '0') * DigitWidth), 0.f, static_cast<float>(DigitWidth), _digits.Size.Y);
+-            _renderer.DrawImage(_digits.Texture, _palette, _digits.Size, source, RectangleF(x, at.Y, static_cast<float>(DigitWidth), _digits.Size.Y), Vector4::One());
++            _renderer.DrawImage(_digits.Texture, _palette, _digits.Size, source,
++                Hud::HudLayout(_renderer).ToCanvas({x, at.Y, static_cast<float>(DigitWidth), _digits.Size.Y}), Vector4::One());
+             x += DigitWidth;
+         }
+     }
+diff --git a/src/game/fall/FallScreen.cpp b/src/game/fall/FallScreen.cpp
+index 80f7e7a22ff4a0868bc04795cd9e8fc396fa0da1..c04db25c0dd942b81057da46e860779c2fc8c9b8 100644
+--- a/src/game/fall/FallScreen.cpp
++++ b/src/game/fall/FallScreen.cpp
+@@ -24,7 +24,6 @@ namespace Mdk::Game::Fall
+     using Engine::Platform::Capture;
+     using Engine::Platform::Input;
+     using Engine::Platform::Key;
+-    using Engine::Platform::MenuKey;
+     using Engine::Platform::Visibility;
+     using Flow::Event;
+ 
+@@ -76,7 +75,7 @@ namespace Mdk::Game::Fall
+             return Paused(elapsed, screenshot);
+         }
+ 
+-        if (input.WasPressed(MenuKey::Back))
++        if (input.PausePressed())
+         {
+             _pause->Show();
+             _ui.Window().CaptureMouse(Capture::Off);
+diff --git a/src/game/fall/FallView.cpp b/src/game/fall/FallView.cpp
+index 8beb3f6454780b8545547f7865329cb73b86d555..1f95599f00a7da5812dc1a40e06481d5404e6ff1 100644
+--- a/src/game/fall/FallView.cpp
++++ b/src/game/fall/FallView.cpp
+@@ -17,6 +17,10 @@ namespace Mdk::Game::Fall
+     namespace
+     {
+         constexpr int ByteMax = 255;
++#ifdef MDK_PINEDRA
++        const int TrackWidth = 2 * FallGround::TrackWidth(FallGround::Size);
++        const int TrackLeft = (FallGround::Size - TrackWidth) / 2;
++#endif
+     }
+ 
+     // Kurt lies face down (+0x4c yaw 90°, +0x13c pitch −90°).
+@@ -85,7 +89,15 @@ namespace Mdk::Game::Fall
+         Hud = std::make_shared<FallHud>(renderer, *bni, _palette, fti, palette, mods);
+ 
+         _ground = std::make_unique<FallGround>(*mti->Textures.At(std::format("LEVEL{}", n)), mti->Textures.At(std::format("POD{}", n)));
++#ifdef MDK_PINEDRA
++        _groundTexture = renderer.CreateStreamTexture(FallGround::Size, FallGround::Size, _ground->Indices);
++        // Upload the static terrain while loading, before the intro starts.
++        renderer.Prepare(Plain(_groundTexture, _palette));
++        CopyTrack();
++        _trackTexture = renderer.CreateStreamTexture(TrackWidth, FallGround::Size, _track);
++#else
+         _groundTexture = renderer.CreateIndexTexture(FallGround::Size, FallGround::Size, _ground->Indices);
++#endif
+         for (auto i = 1; i <= FallSim::CrawlerFrames; i++)
+         {
+             if (const auto* frame = mti->Textures.Find(std::format("L{}_C{:04}", n, i)))
+@@ -124,6 +136,11 @@ namespace Mdk::Game::Fall
+     // pixel's offset is b, so each level draws with its own alpha.
+     int FallView::HazeTexture(std::span<const byte> haze)
+     {
++#ifdef MDK_PINEDRA
++        // The masks never overlap. Keep the original offset per texel and
++        // select its alpha through the palette in a single blended pass.
++        return _renderer.CreateStreamTexture(Formats::Fall3d::HazeWidth, Formats::Fall3d::HazeRows, haze, true);
++#else
+         auto size = Formats::Fall3d::HazeWidth * Formats::Fall3d::HazeRows;
+         std::vector<byte> masks(size * HazeLevels);
+         for (auto i = 0; i < size; i++)
+@@ -136,6 +153,7 @@ namespace Mdk::Game::Fall
+         }
+ 
+         return _renderer.CreateIndexTexture(Formats::Fall3d::HazeWidth, Formats::Fall3d::HazeRows * HazeLevels, masks);
++#endif
+     }
+ 
+     // Queues the frame's 3D scene and returns its camera.
+@@ -192,7 +210,13 @@ namespace Mdk::Game::Fall
+     void FallView::DrawEffects(const FallSim& sim)
+     {
+         auto canvas = RectangleF(0.f, 0.f, _renderer.CanvasWidth(), Engine::Render::Renderer::CanvasHeight);
++#ifdef MDK_PINEDRA
++        // Blend towards white once over the scene instead of re-uploading
++        // every paletted texture on each step of a scripted flash.
++        if (sim.Whiten < 1.f)
++#else
+         if (sim.InIntro() && sim.Whiten < 1.f)
++#endif
+         {
+             _renderer.FillRect(canvas, Vector4(1.f, 1.f, 1.f, 1.f - sim.Whiten));
+         }
+@@ -207,7 +231,11 @@ namespace Mdk::Game::Fall
+     // the first second only.
+     void FallView::SetEffects(const FallSim& sim)
+     {
++#ifdef MDK_PINEDRA
++        constexpr float brightness = 1.f;
++#else
+         auto brightness = sim.InIntro() ? 1.f : sim.Whiten;
++#endif
+         auto zero = sim.Time < 1.f ? FallPalette::Zero::Whitened : FallPalette::Zero::Kept;
+         if (_effects->Set(brightness, sim.Red, zero))
+         {
+@@ -228,21 +256,54 @@ namespace Mdk::Game::Fall
+         Sprite(camera, width, _earth, earth, Vector2(grow(EarthScaleX()), grow(EarthScaleY())), BackDepth - 2.f * LayerStep, _spacePalette);
+     }
+ 
++#ifdef MDK_PINEDRA
++    // Only the centre 64 columns change as the minecrawler moves. The SDK
++    // transfers the full backing image even for a partial texture update.
++    void FallView::CopyTrack()
++    {
++        _track.resize(TrackWidth * FallGround::Size);
++        for (int y = 0; y < FallGround::Size; ++y)
++            std::copy_n(_ground->Indices.data() + y * FallGround::Size + TrackLeft,
++                        TrackWidth, _track.data() + y * TrackWidth);
++    }
++#endif
++
+     // The ground with the track, the haze over it, the minecrawler over both (fall.gd).
+     void FallView::QueueGround(const FallSim& sim, Vector3 camera, float width, RectangleF area)
+     {
+         auto centreRow = FallGround::CentreRow(sim.Time);
+         if (_ground->UpdateTrack(centreRow))
+         {
++#ifdef MDK_PINEDRA
++            CopyTrack();
++            _renderer.UpdateTexture(_trackTexture, TrackWidth, FallGround::Size, _track);
++#else
+             _renderer.UpdateTexture(_groundTexture, FallGround::Size, FallGround::Size, _ground->Indices);
++#endif
+         }
+ 
+         auto [screen, texels] = FallGround::Visible(camera, centreRow, area);
+         if (screen.Width > 0.f)
+         {
+             constexpr auto size = static_cast<float>(FallGround::Size);
++#ifdef MDK_PINEDRA
++            // Use identical screen coordinates on both sides of each seam.
++            auto strip = [&](float left, float right, int texture, float origin, float span) {
++                left = std::max(left, texels.Left());
++                right = std::min(right, texels.Right());
++                if (right <= left) return;
++                auto x = [&](float u) { return screen.X + (u - texels.X) * screen.Width / texels.Width; };
++                auto dst = RectangleF::FromLTRB(x(left), screen.Top(), x(right), screen.Bottom());
++                auto uv = RectangleF((left-origin)/span, texels.Y/size, (right-left)/span, texels.Height/size);
++                Quad(camera, width, dst, BackDepth, Plain(texture, _palette), uv);
++            };
++            strip(0, TrackLeft, _groundTexture, 0, size);
++            strip(TrackLeft, TrackLeft + TrackWidth, _trackTexture, TrackLeft, TrackWidth);
++            strip(TrackLeft + TrackWidth, size, _groundTexture, 0, size);
++#else
+             auto uv = RectangleF(texels.X / size, texels.Y / size, texels.Width / size, texels.Height / size);
+             Quad(camera, width, screen, BackDepth, Plain(_groundTexture, _palette), uv);
++#endif
+         }
+ 
+         if (!_crawler.empty())
+@@ -253,6 +314,24 @@ namespace Mdk::Game::Fall
+ 
+         // Each blend offset b uses table (wind level + b): white by its alpha.
+         auto level = sim.Wind >> FallSim::WindShift;
++#ifdef MDK_PINEDRA
++        std::array<byte, Palette::Size * 4> white{};
++        bool visible = false;
++        for (auto b = 1; b <= HazeLevels; b++)
++        {
++            auto alpha = HazeBlend[Math::Clamp(level + b, 1, static_cast<int>(HazeBlend.size())) - 1] / BlendUnit;
++            if (alpha <= 0.f) continue;
++            visible = true;
++            white[4*b] = white[4*b+1] = white[4*b+2] = ByteMax;
++            white[4*b+3] = static_cast<byte>(alpha * ByteMax + 0.5f);
++        }
++        if (visible)
++        {
++            _renderer.UpdateTexture(_whitePalette, Palette::Size, 1, white);
++            auto material = Material(_haze[sim.HazeFrame], _whitePalette, Vector4::One(), 1, Pass::Blended);
++            Quad(camera, width, area, BackDepth - LayerStep, material);
++        }
++#else
+         for (auto b = 1; b <= HazeLevels; b++)
+         {
+             auto alpha = HazeBlend[Math::Clamp(level + b, 1, static_cast<int>(HazeBlend.size())) - 1] / BlendUnit;
+@@ -264,6 +343,7 @@ namespace Mdk::Game::Fall
+             auto material = Material(_haze[sim.HazeFrame], _whitePalette, Vector4(1.f, 1.f, 1.f, alpha), HazeLevels, Pass::Blended);
+             Quad(camera, width, area, BackDepth - LayerStep, material, std::nullopt, b - 1);
+         }
++#endif
+     }
+ 
+     // An image centred on centre (view pixels), scaled.
+diff --git a/src/game/fall/FallView.h b/src/game/fall/FallView.h
+index 4c5ec9bded163c77ee322c1e79d157ff2836b0d5..35a29027bef2fafedcd64b2a523e1a1e2cb04193 100644
+--- a/src/game/fall/FallView.h
++++ b/src/game/fall/FallView.h
+@@ -151,6 +151,11 @@ namespace Mdk::Game::Fall
+         int _whitePalette = 0;
+         std::unique_ptr<FallGround> _ground;
+         int _groundTexture = 0;
++#ifdef MDK_PINEDRA
++        int _trackTexture = 0;
++        std::vector<byte> _track;
++        void CopyTrack();
++#endif
+         std::vector<Image> _crawler;
+         Image _space;
+         Image _moon;

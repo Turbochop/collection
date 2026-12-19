@@ -1,0 +1,15 @@
+diff --git a/src/game/kurt/KurtSprite.cpp b/src/game/kurt/KurtSprite.cpp
+index b75815687362d7961f9b95a48a56b5fe8c296d90..f09999858a20c642d9c0033b5ed8cc806f7582a3 100644
+--- a/src/game/kurt/KurtSprite.cpp
++++ b/src/game/kurt/KurtSprite.cpp
+@@ -179,6 +179,10 @@ namespace Mdk::Game::Kurt
+     Material KurtSprite::MaterialOf(const std::string& name, int frame, const Formats::Texture& image)
+     {
+         Material material(Texture(name, frame, image), _palette, Vector4::One(), 1, Pass::DoubleSided, 0.f, _shading);
++#ifdef MDK_PINEDRA
++        // Kurt and the muzzle flash share this path, including preloaded frames.
++        material.PixelSprite = true;
++#endif
+         _renderer.Prepare(material);
+         return material;
+     }

@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.22)
+project(MDK LANGUAGES C CXX)
+set(mdk "${CMAKE_CURRENT_SOURCE_DIR}/mdk-sdl")
+set(tp "${mdk}/third_party")
+set(runtime "/w/runtime")
+file(GLOB deflate "${tp}/libdeflate/lib/*.c" "${tp}/libdeflate/lib/arm/*.c" "${tp}/libdeflate/lib/x86/*.c")
+add_library(codecs STATIC ${deflate} "${tp}/miniz/miniz.c")
+target_include_directories(codecs PUBLIC "${tp}/miniz" "${tp}/libdeflate")
+set(icon "${mdk}/assets/icon.png")
+add_custom_command(OUTPUT Embedded.cpp COMMAND ${CMAKE_COMMAND}
+    "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/Embedded.cpp" "-DNAMES=icon.png" "-DFILES=${icon}"
+    -P "${mdk}/cmake/Embed.cmake" DEPENDS "${icon}" "${mdk}/cmake/Embed.cmake" VERBATIM)
+file(GLOB_RECURSE sources "${mdk}/src/core/*.cpp" "${mdk}/src/formats/*.cpp"
+    "${mdk}/src/engine/*.cpp" "${mdk}/src/game/*.cpp" "${mdk}/src/app/*.cpp")
+# No runtime HTTP backends or desktop HD texture generator on MiSTer.
+list(FILTER sources EXCLUDE REGEX "/engine/(platform/(Curl|WinHttp|HttpDownload)[.]cpp|upscale/)")
+list(FILTER sources EXCLUDE REGEX "/game/hd_textures/(HdGenerator|HdJob|HdManifest|UpscaleImages)[.]cpp$")
+list(FILTER sources EXCLUDE REGEX "/(Renderer[^/]*|AppIcon|Gamepads|HeadTracker|Window)\\.cpp$")
+add_executable(mdk ${sources} Embedded.cpp "${mdk}/Renderer.Pinedra.cpp" "${mdk}/Window.Pinedra.cpp")
+target_compile_features(mdk PRIVATE cxx_std_20)
+target_compile_definitions(mdk PRIVATE MDK_PINEDRA)
+target_include_directories(mdk PRIVATE "${mdk}/src" "${tp}/nlohmann" "${runtime}/include" "${runtime}/sdl2/include")
+target_compile_options(mdk PRIVATE -Wno-nullability-completeness -fwrapv -ffp-contract=off -fno-strict-aliasing)
+target_precompile_headers(mdk PRIVATE "${mdk}/src/core/DotNet.h" "${mdk}/src/core/Numerics.h")
+target_link_libraries(mdk PRIVATE codecs "${runtime}/lib/libSDL2.so" "${runtime}/lib/libGL.so" m pthread dl)
+target_link_options(mdk PRIVATE -s)
+set_target_properties(mdk PROPERTIES SKIP_BUILD_RPATH TRUE)

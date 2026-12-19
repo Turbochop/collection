@@ -233,6 +233,48 @@ static int by_key(const void *a, const void *b)
     return c ? c : x->seq - y->seq;
 }
 
+/* One music cue per mission. The level's SNI mixes WAVs, sound effects and sprites.
+ * Its directory starts at 0x14 and the entries count their offsets from byte 4. */
+static void scan_mdk(const char *dir, ilist *L)
+{
+    static const char *cue[] = { "H1", "SONG_ACTIVE", "MISSB3", "MISSION", "MUSIC3", "TREK" };
+    for (int i = 0; i < 6; i++) {
+        char rel[64], path[600];
+        snprintf(rel, sizeof rel, "LEVEL%d/LEVEL%dO.SNI", i + 3, i + 3);
+        if (!ci_path(dir, rel, path, sizeof path))
+            continue;
+        FILE *f = fopen(path, "rb");
+        if (!f)
+            continue;
+        struct stat st;
+        uint8_t h[24];
+        if (!fstat(fileno(f), &st) && fread(h, 1, sizeof h, f) == sizeof h && rd32(h + 20) <= 65536) {
+            unsigned count = rd32(h + 20);
+            for (unsigned j = 0; j < count && fread(h, 1, sizeof h, f) == sizeof h; j++) {
+                if (strncmp((char *)h, cue[i], 12))
+                    continue;
+                unsigned off = rd32(h + 16), len = rd32(h + 20);
+                if (off > 0x7ffffffb || len < 44 || len > 8 * 1024 * 1024 ||
+                    (long long)off + 4 + len > st.st_size ||
+                    fseek(f, off + 4, SEEK_SET) || fread(h, 1, 12, f) != 12 ||
+                    memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4))
+                    break;
+                item *it = push(L);
+                if (!it)
+                    break;
+                snprintf(it->t.path, sizeof it->t.path, "%s", path);
+                snprintf(it->t.label, sizeof it->t.label, "Mission %d", i + 1);
+                it->t.kind = MT_RANGE;
+                it->t.fmt = MF_WAV;
+                it->t.off = off + 4;
+                it->t.len = len;
+                break;
+            }
+        }
+        fclose(f);
+    }
+}
+
 /* a folder of files: sorted by name */
 static void scan_dir(const char *path, int midi_ok, ilist *L)
 {
@@ -821,6 +863,7 @@ static const struct { const char *id, *src; } SRC[] = {
     { "abuse", "d music/fluidr3|data/music/fluidr3|music|data/music" },
     /* Tyrian: the freeware's or Tyrian 2000's songs, its folder tyrian21 too where a player copied it whole */
     { "tyrian", "t music.mus|tyrian21/music.mus" },
+    { "mdk", "sni TRAVERSE" },
 #ifdef PND_OVERLAY
 #include "overlay/music_src.inc"
 #endif
@@ -871,6 +914,8 @@ int music_tracks(const char *dir, const char *id, int midi_ok, mtrack **out)
         int first = L.n;
         if (!strcmp(kind, "d"))
             scan_dir(p, midi_ok, &L);
+        else if (!strcmp(kind, "sni"))
+            scan_mdk(p, &L);
         else if (!strcmp(kind, "z"))
             scan_zips(p, midi_ok, &L);
         else if (!strcmp(kind, "wd") && midi_ok)

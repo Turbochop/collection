@@ -1,0 +1,180 @@
+diff --git a/src/engine/audio/AudioDevice.cpp b/src/engine/audio/AudioDevice.cpp
+index de871b91528a7f3a1d166de513cb19226b34dd14..ac4d5b0918bd52ac27f131d52bf94a8e8fc4c224 100644
+--- a/src/engine/audio/AudioDevice.cpp
++++ b/src/engine/audio/AudioDevice.cpp
+@@ -2,7 +2,11 @@
+ 
+ #include <algorithm>
+ 
++#ifdef MDK_PINEDRA
++#include <SDL2/SDL.h>
++#else
+ #include <SDL3/SDL.h>
++#endif
+ 
+ #include "core/FileStream.h"
+ 
+@@ -56,6 +60,19 @@ namespace Mdk::Engine::Audio
+             _spare.push_back(&voice);
+         }
+ 
++#ifdef MDK_PINEDRA
++        if (output == Output::Muted || SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
++            return;
++        // SDL2 converts the mix to the actual output rate and sample type.
++        SDL_AudioSpec desired{};
++        desired.format = AUDIO_F32SYS;
++        desired.channels = OutputChannels;
++        desired.freq = OutputRate;
++        desired.samples = 1024;
++        _stream = SDL_OpenAudioDevice(nullptr, 0, &desired, nullptr, 0);
++        if (_stream) SDL_PauseAudioDevice(_stream, 0);
++        else SDL_Log("MDK sound unavailable: %s", SDL_GetError());
++#else
+         if (output == Output::Muted || !SDL_InitSubSystem(SDL_INIT_AUDIO))
+         {
+             return;
+@@ -66,10 +83,11 @@ namespace Mdk::Engine::Audio
+         spec.channels = OutputChannels;
+         spec.freq = OutputRate;
+         _stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+-        if (_stream != nullptr)
++        if (_stream)
+         {
+             SDL_ResumeAudioStreamDevice(_stream);
+         }
++#endif
+     }
+ 
+     int AudioDevice::Play(std::shared_ptr<Sound> sound, float gain, float pitch, float pan, Bus bus)
+@@ -165,10 +183,15 @@ namespace Mdk::Engine::Audio
+     {
+         constexpr int bytesPerFrame = OutputChannels * static_cast<int>(sizeof(float));
+         _owed += OutputRate * static_cast<double>(delta);
+-        auto frames = _stream == nullptr
++        auto frames = !_stream
+             ? ToInt(_owed)
+-            : ToInt(OutputRate * QueueSeconds) - SDL_GetAudioStreamQueued(_stream) / bytesPerFrame;
+-        _owed -= _stream == nullptr ? frames : _owed;
++            : ToInt(OutputRate * QueueSeconds) -
++#ifdef MDK_PINEDRA
++              static_cast<int>(SDL_GetQueuedAudioSize(_stream)) / bytesPerFrame;
++#else
++              SDL_GetAudioStreamQueued(_stream) / bytesPerFrame;
++#endif
++        _owed -= !_stream ? frames : _owed;
+         if (frames <= 0)
+         {
+             return;
+@@ -213,12 +236,16 @@ namespace Mdk::Engine::Audio
+             _recording->write(reinterpret_cast<const char*>(mix.data()), static_cast<std::streamsize>(mix.size_bytes()));
+         }
+ 
+-        if (_stream == nullptr)
++        if (!_stream)
+         {
+             return;
+         }
+ 
++#ifdef MDK_PINEDRA
++        SDL_QueueAudio(_stream, mix.data(), static_cast<int>(mix.size_bytes()));
++#else
+         SDL_PutAudioStreamData(_stream, mix.data(), static_cast<int>(mix.size_bytes()));
++#endif
+     }
+ 
+     // The music bus, filtered (one-pole low-pass), into the mix; then the volumes.
+@@ -269,24 +296,37 @@ namespace Mdk::Engine::Audio
+     {
+         auto& sound = *voice.Sound;
+         auto step = voice.Pitch * static_cast<float>(sound.SampleRate()) / OutputRate;
++        const int length = sound.Frames();
++        if (length <= 0) return false;
++#ifdef MDK_PINEDRA
++        // The game's distant loops can occupy all 64 voices. Advance inaudible
++        // sounds below one 16-bit sample, preserving pitch and loop position.
++        if (std::abs(voice.Gain) < 1.f / 32768.f) {
++            voice.Position += double(step) * frames;
++            if (voice.Position < length) return true;
++            if (sound.Looping() == Looping::Once) return false;
++            voice.Position = std::fmod(voice.Position, length);
++            return true;
++        }
++#endif
+         auto far = MathF::Pow(10.f, -PanRangeDb * Math::Abs(voice.Pan) / 20.f);
+         auto left = voice.Gain * (voice.Pan > 0.f ? far : 1.f);
+         auto right = voice.Gain * (voice.Pan < 0.f ? far : 1.f);
+         for (int f = 0; f < frames; f++)
+         {
+-            if (voice.Position >= sound.Frames())
++            if (voice.Position >= length)
+             {
+                 if (sound.Looping() == Looping::Once)
+                 {
+                     return false;
+                 }
+ 
+-                voice.Position -= sound.Frames();
++                voice.Position -= length;
+             }
+ 
+             auto i = ToInt(voice.Position);
+             auto t = static_cast<float>(voice.Position - i);
+-            auto next = i + 1 < sound.Frames() ? i + 1 : (sound.Looping() == Looping::Forever ? 0 : i);
++            auto next = i + 1 < length ? i + 1 : (sound.Looping() == Looping::Forever ? 0 : i);
+             auto [l, r] = Sample(sound, i);
+             auto [nl, nr] = Sample(sound, next);
+             mix[f * 2] += (l + (nl - l) * t) * left;
+@@ -345,9 +385,13 @@ namespace Mdk::Engine::Audio
+     AudioDevice::~AudioDevice()
+     {
+         EndRecording();
+-        if (_stream != nullptr)
++        if (_stream)
+         {
++#ifdef MDK_PINEDRA
++            SDL_CloseAudioDevice(_stream);
++#else
+             SDL_DestroyAudioStream(_stream);
++#endif
+         }
+ 
+         SDL_QuitSubSystem(SDL_INIT_AUDIO);
+diff --git a/src/engine/audio/AudioDevice.h b/src/engine/audio/AudioDevice.h
+index d0aaeff064f1405957e6549e86e56403ac274ae7..53b999386283350ad08fabbaf97915e8b2dde2bf 100644
+--- a/src/engine/audio/AudioDevice.h
++++ b/src/engine/audio/AudioDevice.h
+@@ -13,7 +13,9 @@
+ #include "core/DotNet.h"
+ #include "engine/audio/Limiter.h"
+ 
++#ifndef MDK_PINEDRA
+ struct SDL_AudioStream;
++#endif
+ 
+ namespace Mdk::Engine::Audio
+ {
+@@ -111,7 +113,11 @@ namespace Mdk::Engine::Audio
+         void Record(const std::string& path);
+ 
+     private:
++#ifdef MDK_PINEDRA
++        static constexpr int OutputRate = 48000; // MiSTer MrAudio
++#else
+         static constexpr int OutputRate = 44100;
++#endif
+         static constexpr int OutputChannels = 2;
+         // Audio kept queued ahead: enough to cover a slow frame, short enough to stay in sync.
+         static constexpr float QueueSeconds = 0.06f;
+@@ -159,7 +165,11 @@ namespace Mdk::Engine::Audio
+         std::vector<Voice> _pool = std::vector<Voice>(MaxVoices);
+         std::vector<Voice*> _spare;
+ 
++#ifdef MDK_PINEDRA
++        unsigned int _stream = 0;
++#else
+         SDL_AudioStream* _stream = nullptr;
++#endif
+         std::vector<VoiceSlot> _voices;
+         std::vector<size_t> _freeSlots;
+         int _voiceCount = 0;

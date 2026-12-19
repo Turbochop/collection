@@ -1,0 +1,361 @@
+diff --git a/src/game/hud/BomberOverlay.cpp b/src/game/hud/BomberOverlay.cpp
+index 4ef8a6e802efdab593773cf839fdeab7b63919d0..995b148ed9c6b865f3b829e16f768b246a60521b 100644
+--- a/src/game/hud/BomberOverlay.cpp
++++ b/src/game/hud/BomberOverlay.cpp
+@@ -9,6 +9,7 @@
+ #include "formats/Palette.h"
+ #include "formats/Texture.h"
+ #include "game/hud/FontView.h"
++#include "game/hud/HudLayout.h"
+ #include "game/mods/CanvasImages.h"
+ 
+ namespace Mdk::Game::Hud
+@@ -53,7 +54,10 @@ namespace Mdk::Game::Hud
+         DrawImage(_cross, origin + Vector2(MathF::Round(sight.Cursor.X), MathF::Round(sight.Cursor.Y)));
+         auto digits = std::to_string(sight.Bombs);
+         auto text = std::span<const byte>(reinterpret_cast<const byte*>(digits.data()), digits.size());
+-        _font->Draw(text, origin.X + CountRight - _font->Width(text), origin.Y + CountBaseline);
++        const HudLayout hud(_renderer);
++        auto right = MathF::Round((origin.X + CountRight) / hud.Unit);
++        auto baseline = MathF::Round((origin.Y + CountBaseline) / hud.Unit);
++        _font->Draw(text, (right - _font->Width(text)) * hud.Unit, baseline * hud.Unit, hud.Unit);
+     }
+ 
+     void BomberOverlay::DrawImage(const Image& image, Vector2 at)
+diff --git a/src/game/hud/FontView.cpp b/src/game/hud/FontView.cpp
+index 415f47432b3a5a96b7ede59b0154c9f0b0d4e7ad..295bbad7e214bd1f47e3cf062ac15b2b73414454 100644
+--- a/src/game/hud/FontView.cpp
++++ b/src/game/hud/FontView.cpp
+@@ -57,6 +57,13 @@ namespace Mdk::Game::Hud
+ 
+         auto width = std::max(1, sum);
+         auto height = maxAscent + maxDescent + 1;
++#ifdef MDK_PINEDRA
++        // Some retail fonts span over 3400 pixels. Pack whole glyphs into
++        // rows so the atlas fits the GPU without splitting a glyph or rescaling.
++        int lineHeight = height;
++        width = std::min(width, 1024);
++        int rowStart = 0;
++#endif
+         std::vector<byte> indices(static_cast<size_t>(width) * height);
+         auto at = 0;
+         for (size_t c = 0; c < glyphs.size(); c++)
+@@ -68,6 +75,16 @@ namespace Mdk::Game::Hud
+ 
+             const auto& glyph = *glyphs[c];
+             auto top = maxAscent - glyph.Ascent;
++#ifdef MDK_PINEDRA
++            if (glyph.Width > width) throw ArgumentException("Font glyph exceeds atlas width");
++            if (at + glyph.Width > width) {
++                at = 0;
++                rowStart = height;
++                height += lineHeight;
++                indices.resize(static_cast<size_t>(width) * height);
++            }
++            top += rowStart;
++#endif
+             for (auto row = 0; row < glyph.Ascent + glyph.Descent + 1; row++)
+             {
+                 std::copy_n(glyph.Indices.begin() + row * glyph.Width, glyph.Width, indices.begin() + (top + row) * width + at);
+@@ -76,6 +93,9 @@ namespace Mdk::Game::Hud
+             if (!x.empty())
+             {
+                 x[c] = at;
++#ifdef MDK_PINEDRA
++                x[c] += rowStart * width;
++#endif
+             }
+ 
+             at += glyph.Width + 1;
+@@ -106,8 +126,9 @@ namespace Mdk::Game::Hud
+ 
+             const auto& glyph = *_font->Glyphs[c];
+             auto height = glyph.Ascent + glyph.Descent + 1;
+-            auto source = RectangleF(static_cast<float>(_x[c]), static_cast<float>(_maxAscent - glyph.Ascent), static_cast<float>(glyph.Width),
+-                static_cast<float>(height));
++            const int stride = static_cast<int>(_size.X);
++            auto source = RectangleF(static_cast<float>(_x[c] % stride), static_cast<float>(_x[c] / stride + _maxAscent - glyph.Ascent),
++                static_cast<float>(glyph.Width), static_cast<float>(height));
+             auto target = RectangleF(x, y - glyph.Ascent * scale, glyph.Width * scale, height * scale);
+             _renderer.DrawImage(_texture, _palette, _size, source, target, Vector4(1.f, 1.f, 1.f, alpha));
+             x += glyph.Width * scale;
+diff --git a/src/game/hud/HudLayout.h b/src/game/hud/HudLayout.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..cb2d7c2ab2371dce64eef62460314c25c036343a
+--- /dev/null
++++ b/src/game/hud/HudLayout.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++#include "engine/render/Renderer.h"
++
++namespace Mdk::Game::Hud
++{
++    // Lay out the HUD in original sprite pixels. Convert to the 360-high
++    // canvas only at draw time, leaving the camera and menu layout alone.
++    struct HudLayout
++    {
++        float Width, Height, Unit, Pixel;
++
++        explicit HudLayout(const Engine::Render::Renderer& renderer)
++        {
++#ifdef MDK_PINEDRA
++            const auto target = renderer.Target();
++            Width = static_cast<float>(target.Width / renderer.HudScale);
++            Height = static_cast<float>(target.Height / renderer.HudScale);
++            Pixel = Engine::Render::Renderer::CanvasHeight / target.Height;
++            Unit = Pixel * renderer.HudScale;
++#else
++            Width = renderer.CanvasWidth();
++            Height = Engine::Render::Renderer::CanvasHeight;
++            Unit = Pixel = 1.f;
++#endif
++        }
++
++        RectangleF ToCanvas(RectangleF r) const
++        {
++            return {r.X * Unit, r.Y * Unit, r.Width * Unit, r.Height * Unit};
++        }
++
++        // Keep the five 48-pixel inventory slots clear of the health panel.
++        // At 640 pixels wide and 2x, the last slot moves up one row.
++        Vector2 SlotOffset(int index, float step, float panelLeft) const
++        {
++            int columns = Math::Max(1, static_cast<int>((panelLeft - 8.f) / step));
++            return {index % columns * step, Height - Engine::Render::Renderer::CanvasHeight - index / columns * step};
++        }
++    };
++}
+diff --git a/src/game/hud/HudView.cpp b/src/game/hud/HudView.cpp
+index d494dd2bfe1f28e20d6f48395aeb4218362cb586..0b9c341d8ecc796059e8eb0827d40cfa750e2b9d 100644
+--- a/src/game/hud/HudView.cpp
++++ b/src/game/hud/HudView.cpp
+@@ -12,6 +12,7 @@
+ #include "formats/SpriteAnimation.h"
+ #include "formats/Texture.h"
+ #include "game/hud/FontView.h"
++#include "game/hud/HudLayout.h"
+ #include "game/hud/Messages.h"
+ #include "game/hud/SniperOverlay.h"
+ #include "game/hud/TimerRing.h"
+@@ -105,13 +106,14 @@ namespace Mdk::Game::Hud
+     {
+         auto width = _renderer.CanvasWidth();
+         auto height = Renderer::CanvasHeight;
++        const HudLayout hud(_renderer);
+         DrawFlashes(state, width, height);
+         if (Sniper->Visible())
+         {
+             auto blink = state.Health > LowHealth || _blink < BlinkOn ? Blink::Shown : Blink::Hidden;
+             auto panelAt = Vector2(Formats::SniperScreen::ViewWidth - (_panel.Size.X + PanelRight), Formats::SniperScreen::ViewHeight - (_panel.Size.Y + PanelBottom));
+             Sniper->Draw(width, state.Health, blink, panelAt, _panel.Size);
+-            Messages->Draw(width);
++            Messages->Draw(hud);
+             return;
+         }
+ 
+@@ -122,7 +124,7 @@ namespace Mdk::Game::Hud
+         }
+ 
+         // Health panel at the bottom right; the number blinks when health is low.
+-        auto panel = Vector2(width - (_panel.Size.X + PanelRight), height - (_panel.Size.Y + PanelBottom));
++        auto panel = Vector2(hud.Width - (_panel.Size.X + PanelRight), hud.Height - (_panel.Size.Y + PanelBottom));
+         UpdateTimer(state.TimeLeft);
+         DrawImage(_panel, panel, Vector4::One());
+         if (state.Health > LowHealth || _blink < BlinkOn)
+@@ -136,7 +138,7 @@ namespace Mdk::Game::Hud
+         DrawInventory(state);
+ 
+         DrawBar(state.BarHealth, state.BarMax);
+-        Messages->Draw(width);
++        Messages->Draw(hud);
+     }
+ 
+     void HudView::DrawFlashes(const HudState& state, float width, float height)
+@@ -144,7 +146,9 @@ namespace Mdk::Game::Hud
+         if (state.Dead)
+         {
+             auto alpha = Math::Clamp(state.HurtFlash / FlashMax, 0.f, 1.f);
+-            DrawImage(_skull, Vector2(width, height) / 2.f - _skull.Size / 2.f, Vector4(1.f, 1.f, 1.f, alpha));
++            const HudLayout hud(_renderer);
++            DrawImage(_skull, Vector2(MathF::Floor((hud.Width - _skull.Size.X) / 2.f),
++                MathF::Floor((hud.Height - _skull.Size.Y) / 2.f)), Vector4(1.f, 1.f, 1.f, alpha));
+         }
+         else if (state.HurtFlash > 0.f)
+         {
+@@ -212,7 +216,7 @@ namespace Mdk::Game::Hud
+     void HudView::DrawImage(const Image& image, Vector2 at, Vector4 tint)
+     {
+         _renderer.DrawImage(image.Texture, _palette, image.Size, RectangleF(0.f, 0.f, image.Size.X, image.Size.Y),
+-            RectangleF(at.X, at.Y, image.Size.X, image.Size.Y), tint);
++            HudLayout(_renderer).ToCanvas({at.X, at.Y, image.Size.X, image.Size.Y}), tint);
+     }
+ 
+     void HudView::DrawNumber(int value, Vector2 at)
+@@ -223,7 +227,7 @@ namespace Mdk::Game::Hud
+         {
+             auto digit = c - '0';
+             auto source = RectangleF(static_cast<float>(digit * DigitWidth), 0.f, static_cast<float>(DigitWidth), _digits.Size.Y);
+-            _renderer.DrawImage(_digits.Texture, _palette, _digits.Size, source, RectangleF(x, at.Y, static_cast<float>(DigitWidth), _digits.Size.Y),
++            _renderer.DrawImage(_digits.Texture, _palette, _digits.Size, source, HudLayout(_renderer).ToCanvas({x, at.Y, static_cast<float>(DigitWidth), _digits.Size.Y}),
+                 Vector4::One());
+             x += DigitWidth;
+         }
+@@ -232,12 +236,15 @@ namespace Mdk::Game::Hud
+     void HudView::DrawInventory(const HudState& state)
+     {
+         auto slots = static_cast<int>(state.Slots.size());
++        const HudLayout hud(_renderer);
++        const float panelLeft = hud.Width - _panel.Size.X - PanelRight;
+         if (state.Selected < slots && state.Slots[state.Selected].Item != SuperChainGun)
+         {
+             auto box = SelectionBox;
+-            box.Offset(state.Selected * SlotStep, 0.f);
+-            _renderer.FillRect(RectangleF::Inflate(box, -1.f, -1.f), SelectionFill);
+-            _renderer.FrameRect(box, 1.f, SelectionFrame);
++            auto offset = hud.SlotOffset(state.Selected, SlotStep, panelLeft);
++            box.Offset(offset.X, offset.Y);
++            _renderer.FillRect(hud.ToCanvas(RectangleF::Inflate(box, -1.f, -1.f)), SelectionFill);
++            _renderer.FrameRect(hud.ToCanvas(box), hud.Unit, SelectionFrame);
+         }
+ 
+         for (auto i = 0; i < slots; i++)
+@@ -250,7 +257,7 @@ namespace Mdk::Game::Hud
+             }
+ 
+             const auto& icon = _icons[frame];
+-            auto anchor = IconAnchor + Vector2(i * SlotStep, 0.f);
++            auto anchor = IconAnchor + hud.SlotOffset(i, SlotStep, panelLeft);
+             DrawImage(icon, anchor - Vector2(static_cast<float>(icon.HotspotX), static_cast<float>(icon.HotspotY)), Vector4::One());
+             auto shown = item == SuperChainGun ? state.SuperChainGun : count;
+             if (shown > 1)
+@@ -269,7 +276,13 @@ namespace Mdk::Game::Hud
+ 
+         auto fill = Math::Clamp(MathF::Round(health * BarScale), 0.f, static_cast<float>(BarWidth));
+         auto frame = Math::Clamp(MathF::Round(max * BarScale), 0.f, static_cast<float>(BarWidth));
+-        _renderer.FillRect(RectangleF(0.f, BarTop, fill + 1.f, BarHeight), _barFill);
+-        _renderer.FrameRect(RectangleF(0.f, BarTop, frame + 1.f, BarHeight), 1.f, _barFrame);
++        const HudLayout hud(_renderer);
++        if (frame + 1.f > hud.Width)
++        {
++            fill = MathF::Round(fill * (hud.Width - 1.f) / frame);
++            frame = hud.Width - 1.f;
++        }
++        _renderer.FillRect(hud.ToCanvas({0.f, BarTop, fill + 1.f, BarHeight}), _barFill);
++        _renderer.FrameRect(hud.ToCanvas({0.f, BarTop, frame + 1.f, BarHeight}), hud.Unit, _barFrame);
+     }
+ }
+diff --git a/src/game/hud/Messages.cpp b/src/game/hud/Messages.cpp
+index 34d08e8eb2b995c633d34aa9044eb376e064e34d..be927cc77714a5a88d5d76f3f319441b7eb71ba3 100644
+--- a/src/game/hud/Messages.cpp
++++ b/src/game/hud/Messages.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "formats/Fti.h"
+ #include "game/hud/FontView.h"
++#include "game/hud/HudLayout.h"
+ 
+ namespace Mdk::Game::Hud
+ {
+@@ -87,7 +88,7 @@ namespace Mdk::Game::Hud
+         _zoom = MathF::Min(_zoom + delta, ZoomTime);
+     }
+ 
+-    void Messages::Draw(float width)
++    void Messages::Draw(const HudLayout& hud)
+     {
+         if (!_current)
+         {
+@@ -104,6 +105,18 @@ namespace Mdk::Game::Hud
+         const auto& lines = _current->Lines;
+         for (size_t i = 0; i < lines.size(); i++)
+         {
++#ifdef MDK_PINEDRA
++            // Fade zooming messages so the glyphs keep whole pixels throughout.
++            // Prefer the small font to cutting a long message off at the edges.
++            auto& font = _big->Width(lines[i]) > hud.Width ? *_small : *_big;
++            const auto length = font.Width(lines[i]);
++            const auto unit = length > hud.Width ? hud.Pixel : hud.Unit;
++            auto x = MathF::Floor((hud.Width * hud.Unit / unit - length) / 2.f);
++            auto y = MathF::Round(Baseline / unit);
++            if (static_cast<int>(lines.size()) == MaxLines)
++                y += i == 1 ? LineOffset : -LineOffset;
++            font.Draw(lines[i], x * unit, y * unit, unit, scale);
++#else
+             auto y = Baseline;
+             if (static_cast<int>(lines.size()) == MaxLines)
+             {
+@@ -111,8 +124,9 @@ namespace Mdk::Game::Hud
+             }
+ 
+             auto& font = full && _big->Width(lines[i]) >= ViewWidth ? *_small : *_big;
+-            auto x = MathF::Round(width / 2.f - font.Width(lines[i]) * scale / 2.f);
++            auto x = MathF::Round(hud.Width / 2.f - font.Width(lines[i]) * scale / 2.f);
+             font.Draw(lines[i], x, MathF::Round(y), scale);
++#endif
+         }
+     }
+ }
+diff --git a/src/game/hud/Messages.h b/src/game/hud/Messages.h
+index 578cbcd3e2bf0bbcdd1c976a9af2a52fd3f5b125..66fb0c9e25495e095c3b22707e6d6b6bdd3c8340 100644
+--- a/src/game/hud/Messages.h
++++ b/src/game/hud/Messages.h
+@@ -18,6 +18,7 @@ namespace Mdk::Formats
+ namespace Mdk::Game::Hud
+ {
+     class FontView;
++    struct HudLayout;
+ 
+     // On-screen messages: texts of MDKFONT.FTI queued by hud_message (opcode 247), pickups and a few
+     // events (0x425400), shown one after the other in the big font (0x425474). One or two lines
+@@ -43,8 +44,8 @@ namespace Mdk::Game::Hud
+         // Advances the messages (0x425474, once per frame).
+         void Update(float delta);
+ 
+-        // Draws the current message, centred on a canvas `width` wide.
+-        void Draw(float width);
++        // Draws the current message centred on the HUD.
++        void Draw(const HudLayout& hud);
+ 
+     private:
+         // The queue has 4 entries (0x57ecf0).
+diff --git a/src/game/hud/SniperOverlay.cpp b/src/game/hud/SniperOverlay.cpp
+index fe577908efac68cd7a34535f3507e9562e0b613c..7074e33c77938ec05ba3eca6a6814f1b6ecc6317 100644
+--- a/src/game/hud/SniperOverlay.cpp
++++ b/src/game/hud/SniperOverlay.cpp
+@@ -1,4 +1,5 @@
+ #include "game/hud/SniperOverlay.h"
++#include "game/hud/HudLayout.h"
+ 
+ #include <algorithm>
+ #include <format>
+@@ -323,11 +324,28 @@ namespace Mdk::Game::Hud
+     void SniperOverlay::DrawNumber(const Screen& screen, int value, Vector2 at)
+     {
+         auto text = std::to_string(Math::Clamp(value, 0, MaxNumber));
++#ifdef MDK_PINEDRA
++        // The scope artwork and camera holes follow the projection. Keep the
++        // readouts centred in their original sockets at the chosen pixel scale.
++        const HudLayout hud(_renderer);
++        auto digitScreen = screen;
++        digitScreen.Left = 0;
++        // The zoom indicator has a 20-pixel-high opening in the source art.
++        // Drop one integer step if the selected glyphs would cover its rim.
++        const auto unit = at == View + ZoomDigits && _digits.Size.Y * hud.Unit > 20.f * screen.Scale
++            ? hud.Pixel : hud.Unit;
++        digitScreen.Scale = unit;
++        const auto half = _digits.Size.Y / 2.f;
++        at.X = MathF::Round((screen.Left + at.X * screen.Scale) / unit);
++        at.Y = MathF::Round((at.Y + half) * screen.Scale / unit - half);
++#else
++        const auto& digitScreen = screen;
++#endif
+         auto x = at.X - DigitWidth / 2.f * static_cast<float>(text.size());
+         for (auto c : text)
+         {
+             auto source = RectangleF(static_cast<float>((c - '0') * DigitWidth), 0.f, static_cast<float>(DigitWidth), _digits.Size.Y);
+-            screen.Part(_digits, source, Vector2(x, at.Y));
++            digitScreen.Part(_digits, source, Vector2(x, at.Y));
+             x += DigitWidth;
+         }
+     }

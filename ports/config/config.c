@@ -221,6 +221,8 @@ static const game GAMES[] = {
     { "homeworld", "Homeworld", "homeworld", "run", "homeworld", "Gardens of Kadesh",
       { "Homeworld.big" }, { "Full game" }, "", "Homeworld.big, HW_Comp.vce and HW_Music.wxd (and Movies/ for the cutscenes)",
       NULL, NULL },
+    { "mdk", "MDK", "mdk", "run", "mdk", "MDK SDL",
+      { "TRAVERSE/TRAVSPRT.BNI" }, { "Full game" }, "", "TRAVERSE, FALL3D, STREAM and MISC from MDK", NULL, NULL },
 #ifdef PND_OVERLAY
 #include "overlay/config_games.inc"
 #endif
@@ -3136,6 +3138,10 @@ static int res_ok(int g, int k)
      * 960 x 720 and 1280 x 720 */
     if (!strcmp(GAMES[g].id, "tyrian"))
         return !strcmp(RES[k], "640x480") || !strcmp(RES[k], "960x720") || !strcmp(RES[k], "1280x720");
+    if (!strcmp(GAMES[g].id, "mdk"))
+        return !strcmp(RES[k], "640x480") || !strcmp(RES[k], "720x540") || !strcmp(RES[k], "800x600")
+               || !strcmp(RES[k], "960x720") || !strcmp(RES[k], "640x360") || !strcmp(RES[k], "960x540")
+               || !strcmp(RES[k], "1280x720");
 #ifdef PND_OVERLAY
 #include "overlay/config_res_ok.inc"
 #endif
@@ -3189,7 +3195,7 @@ static void size_scan(int g)
  * Textures, a switch for every game that is not 16 bits anyway */
 static int set_own(int g)
 {
-    static const char *none[] = { "duke3d", "cavestory", "abuse" };
+    static const char *none[] = { "duke3d", "cavestory", "abuse", "mdk" };
     const char *id = GAMES[g].id;
     if (!strcmp(id, "q3") || !strcmp(id, "teamarena"))
         return SET_DL;
@@ -3793,7 +3799,9 @@ static int size_set(int g, int n, int p240)
     char d[1024];
     game_dir(g, d, sizeof d);
     int rw = w, rh = h;
-    pnd_area_window(&rw, &rh, area_pct());
+    /* MDK offers fixed modes. Let the driver scale its full 640 x 480 window into the visible area. */
+    if (strcmp(GAMES[g].id, "mdk"))
+        pnd_area_window(&rw, &rh, area_pct());
     int r = z->game ? gamecfg_write(d, GAMES[g].id, gs[g].data, rw, rh) : 0;
     if (r < 0)
         return 0;
@@ -3812,6 +3820,8 @@ static void area_games(void)
 {
     for (int g = 0; g < NGAMES; g++) {
         gsize *z = &gsz[g];
+        if (!strcmp(GAMES[g].id, "mdk"))
+            continue;
         int rw = z->w, rh = z->h;
         pnd_area_window(&rw, &rh, area_pct());
         if (z->game != 1 || (rw == z->rw && rh == z->rh))
@@ -7349,6 +7359,11 @@ static const struct { const char *id, *text; } DESCS[] = {
     { "tyrian", "Eclipse Software's 1995 vertical shooter: between levels its pilot buys and upgrades the ship, "
                 "with a story, a shop and dozens of weapons. Get the game downloads the freeware Tyrian 2.1. The game "
                 "runs at 35 frames a second, so a Frame rate of 70 fps scrolls smoothest if your screen takes it." },
+    { "mdk", "Shiny Entertainment's 1997 third-person shooter. Guide Kurt Hectic through six minecrawlers "
+             "with a ribbon parachute and a helmet-mounted sniper rifle. "
+             "Ported to Mister by Andrea Bogazzi using Pinedra GPU. "
+             "Set resolution, FPS cap and filtering in Options > Video. "
+             "https://github.com/asturur/mdk-sdl" },
 #ifdef PND_OVERLAY
 #include "overlay/config_descs.inc"
 #endif

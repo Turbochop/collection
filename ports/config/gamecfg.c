@@ -60,6 +60,7 @@ static const gcfg CFGS[] = {
     { "q3", { "home/baseq3/q3config.cfg", "home/demoq3/q3config.cfg" }, CVAR, "seta ", "r_customwidth",
       "r_customheight", "r_mode", Q3MODES, N(Q3MODES), 0 },
     Q3("teamarena", "home/missionpack/q3config.cfg"),
+    { "mdk", { "user/settings.cfg" }, INI, "", "exclusive_size", NULL, NULL, NULL, 0, 0 },
 #ifdef PND_OVERLAY
 #include "overlay/gamecfg_rows.inc"
 #endif
@@ -172,6 +173,14 @@ static void path_of(char *p, size_t n, const char *dir, const char *id, int data
 /* what gamecfg_read says of buf */
 static int size_in(const char *buf, const gcfg *c, int *w, int *h)
 {
+    /* MDK SDL stores both dimensions in a single key. */
+    if (!c->h) {
+        size_t s, e;
+        int n = 0;
+        if (!find(buf, c, c->w, &s, &e))
+            return 0;
+        return sscanf(buf + s, "%5dx%5d%n", w, h, &n) == 2 && s + n == e && *w > 0 && *h > 0 ? 1 : -1;
+    }
     int m = -1;
     if (c->mode) {
         if (!num(buf, c, c->mode, &m))
@@ -209,20 +218,24 @@ int gamecfg_read(const char *dir, const char *id, int data, int *w, int *h)
 }
 
 /* key's value v into buf: replaced, or a line of its own at the end */
-static char *put(char *buf, size_t *len, const gcfg *c, const char *key, int v, const char *nl)
+static char *put(char *buf, size_t *len, const gcfg *c, const char *key, int v, int height, const char *nl)
 {
-    char ins[160];
+    char value[32], line[160];
+    const char *ins = value;
     size_t s, e;
-    if (find(buf, c, key, &s, &e)) {
-        snprintf(ins, sizeof ins, "%d", v);
-    } else {
+    if (height)
+        snprintf(value, sizeof value, "%dx%d", v, height);
+    else
+        snprintf(value, sizeof value, "%d", v);
+    if (!find(buf, c, key, &s, &e)) {
         const char *sep = *len && buf[*len - 1] != '\n' ? nl : "";
         if (c->fmt == CVAR)
-            snprintf(ins, sizeof ins, "%s%s%s \"%d\"%s", sep, c->prefix, key, v, nl);
+            snprintf(line, sizeof line, "%s%s%s \"%s\"%s", sep, c->prefix, key, value, nl);
         else if (c->fmt == INI)
-            snprintf(ins, sizeof ins, "%s%s=%d%s", sep, key, v, nl);
+            snprintf(line, sizeof line, "%s%s=%s%s", sep, key, value, nl);
         else
-            snprintf(ins, sizeof ins, "%spersistent extern INDEX %s=(INDEX)%d;%s", sep, key, v, nl);
+            snprintf(line, sizeof line, "%spersistent extern INDEX %s=(INDEX)%s;%s", sep, key, value, nl);
+        ins = line;
         s = e = *len;
     }
     size_t n = strlen(ins);
@@ -255,18 +268,18 @@ int gamecfg_write(const char *dir, const char *id, int data, int w, int h)
     }
     const char *nl = strstr(buf, "\r\n") ? "\r\n" : "\n";
     if (c->mode)
-        buf = put(buf, &len, c, c->mode, -1, nl);
+        buf = put(buf, &len, c, c->mode, -1, 0, nl);
     if (buf)
-        buf = put(buf, &len, c, c->w, w, nl);
-    if (buf)
-        buf = put(buf, &len, c, c->h, h, nl);
+        buf = put(buf, &len, c, c->w, w, c->h ? 0 : h, nl);
+    if (buf && c->h)
+        buf = put(buf, &len, c, c->h, h, 0, nl);
     if (buf && c->aspect) {
         int a = w, b = h, t;
         while (b)
             t = a % b, a = b, b = t;
-        buf = put(buf, &len, c, "AspectX", h / a, nl);
+        buf = put(buf, &len, c, "AspectX", h / a, 0, nl);
         if (buf)
-            buf = put(buf, &len, c, "AspectY", w / a, nl);
+            buf = put(buf, &len, c, "AspectY", w / a, 0, nl);
     }
     if (!buf)
         return -1;

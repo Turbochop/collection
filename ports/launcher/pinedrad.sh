@@ -561,6 +561,7 @@ run_game() {
         rm -f "$note"
         # (not for a game on a core of its own: the shared core's clock, and its frame count, are not that core's)
         [ "$dir" != config ] && [ -z "$(own_core "$core")" ] && gpu_trial_due && gpu_trial "$core" &
+        pins_wait "$dir"
         log_at=$(stat -c %s /tmp/pinedra_launch.log 2> /dev/null || echo 0)      # (failed_keep: this start's lines)
         PND_GONE_NOTE=$note "$prog" >> /tmp/pinedra_launch.log 2>&1 < /dev/null
         status=$?
@@ -960,6 +961,20 @@ fi
 # The loaded core's program starts first (handle, below). The shortcuts follow in the background while
 # no program is on the core: at once, or at the first core load that leaves the core without one
 # (Pinedra Collection brings them up to date itself at its start). A core load waits for them to end
+# A game whose program is its own repository's release (its folder's source.txt, a line a package: "URL SHA256
+# SIZE unpack"): pinedra_engine.py downloads and unpacks the packages into the game's folder, at the install and,
+# for a new pin that an update of Pinedra's brought, when Pinedra Collection starts (its window, "Updating").
+# The engine holds /tmp/pinedra_pinned.DIR.lock while it does. A start of that folder's game waits for it: a
+# player who loads the game's core while the engine is still at work would start it on programs half unpacked
+# (the engine goes on when Pinedra Collection's core is taken away). Up to 180 s, then it starts with what is there.
+pins_wait() {                   # pins_wait DIR, before DIR's game starts
+    local l=/tmp/pinedra_pinned.$1.lock
+    [ -e "$l" ] && command -v flock > /dev/null 2>&1 || return 0
+    flock -n "$l" true 2> /dev/null && return 0
+    log "$1: its programs are being unpacked, the start waits"
+    flock -w 180 "$l" true 2> /dev/null || log "$1: still being unpacked after 180 s, started with what is there"
+}
+
 menu_sync() {
     local t
     t=$(up)

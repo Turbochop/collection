@@ -271,6 +271,13 @@ static const rule CRAZYTAXI[] = {
     R(NULL, NULL, "dc/disc", 0, 0, PAK_ANY, "*crazy*taxi*/*.gdi", ""),
     R(NULL, NULL, "dc/disc", 0, 0, PAK_ANY, "*crazy*taxi*/*.cue", ""),
 };
+/* Chaos Field (ports/chaosfield, hust's port for the SPEC VR2 core): MAME's cfield set, gdl-0025.chd with cfield.zip
+ * (the PIC, whose key decrypts the disc's image), both needed, into the game's folder as they are. The folder's
+ * prepare.sh makes what the program reads from them */
+static const rule CHAOSFIELD[] = {
+    R("", "gdl-0025.chd", "", 1, 1, PAK_ANY, NULL, NULL),
+    R("", "cfield.zip", "", 1, 1, PAK_ANY, NULL, NULL),
+};
 /* hust's Under Defeat, as Ikaruga: MAME's undefeat set, gdl-0035.chd with undefeat.zip (the PIC, and the NAOMI's
  * BIOS and default settings EEPROM the game takes from it), into roms/undefeat, both needed; the PIC by itself
  * (317-5117-jpn.pic) along when it is there */
@@ -462,6 +469,8 @@ static const game_rules GAMES[] = {
     G("animalcrossing", ANIMALCROSSING, -1, "Animal Crossing needs the image of your own USA GameCube disc (GAFE01, "
       "revision 0) as a plain .iso or .gcm. Other formats (RVZ, CISO, NKit) are converted to ISO in Dolphin first.",
       "the disc's whole image (.iso or .gcm) with Animal Crossing or GAFE01 in its name"),
+    G("chaosfield", CHAOSFIELD, -1, "Chaos Field needs the arcade's GD-ROM as MAME's cfield set has it: gdl-0025.chd "
+      "and cfield.zip, both.", "gdl-0025.chd and cfield.zip"),
     G("crazytaxi", CRAZYTAXI, -1, "Crazy Taxi needs the arcade game's ROM set with the NAOMI BIOS set as MAME names "
       "them (crzytaxi.zip and naomi.zip, both), or the image of your own European Dreamcast disc. Either one is "
       "enough.", "crzytaxi.zip and naomi.zip, or the disc's image (.chd, .gdi with its tracks, or .cue with its "
@@ -1842,7 +1851,7 @@ int install_size_mb(const char *game_id)
         { "tnt", 25 }, { "hexen", 25 }, { "deathkings", 10 }, { "heretic", 20 }, { "cavestory", 6 }, { "tyrian", 12 },
         { "abuse", 170 }, { "homeworld", 320 },
         { "mdk", 155 },
-        { "crazytaxi", 1320 }, { "gigawing2", 150 }, { "zerogunner2", 150 },
+        { "crazytaxi", 1320 }, { "gigawing2", 150 }, { "zerogunner2", 150 }, { "chaosfield", 530 },
 #ifdef PND_OVERLAY
 #include "overlay/install_sizes.inc"
 #endif

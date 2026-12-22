@@ -1057,16 +1057,18 @@ static const recipe RECIPES[] = {
     /* Crazy Taxi (Pinedra's ports for the SPEC VR2 core): the arcade game's title screen, whole. The arcade's ROM
      * set gives none that is read here, and the Dreamcast's files are there only after the first start */
     { "crazytaxi@thumb", SP_NONE, { { "", "crazytaxi.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
-    /* Giga Wing 2 (DecompRecomp's port for the SPEC VR2 core): its title screen, whole. The ROM set gives none that is
-     * read here */
-    { "gigawing2@thumb", SP_NONE, { { "", "gigawing2.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
-    /* Zero Gunner 2 (DecompRecomp's port for the SPEC VR2 core): as Giga Wing 2 */
-    { "zerogunner2@thumb", SP_NONE, { { "", "zerogunner2.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
     /* Animal Crossing (kimchiman52's port): the title screen from libretro-thumbnails */
     { "animalcrossing@thumb", SP_NONE, { { "", "animalcrossing.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
     /* Touhou 6 and 7 (kimchiman52's ports): title.jpg, which the port's package installs beside the game */
     { "th06", SP_NONE, { { "", "title.jpg", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
     { "th07", SP_NONE, { { "", "title.jpg", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
+    /* Giga Wing 2 (DecompRecomp's port for the SPEC VR2 core): its title screen, whole. The ROM set gives none that is
+     * read here */
+    { "gigawing2@thumb", SP_NONE, { { "", "gigawing2.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
+    /* Zero Gunner 2 (DecompRecomp's port for the SPEC VR2 core): as Giga Wing 2 */
+    { "zerogunner2@thumb", SP_NONE, { { "", "zerogunner2.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
+    /* Chaos Field (hust's port for the SPEC VR2 core): its title screen, whole, as Crazy Taxi's */
+    { "chaosfield@thumb", SP_NONE, { { "", "chaosfield.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
     /* Homeworld: one of the game's own screenshots, the Mothership with a fighter wing (Homeworld.big's
      * screenshots/r1mothership.jpg, 800 x 600, stored) */
     { "homeworld", SP_NONE, { { "Homeworld.big", "screenshots/r1mothership.jpg", K_PIC, NULL, NULL, WHOLE, WHOLE,
@@ -1114,12 +1116,14 @@ const char *art_thumb(const char *id)
                            "title.png" },
         { "crazytaxi", "https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Naomi/main/Named_Titles/"
                        "Crazy%20Taxi.png" },
+        { "animalcrossing", "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_GameCube/master/"
+                            "Named_Titles/Animal%20Crossing%20%28USA%29.png" },
         { "gigawing2", "https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Naomi/main/Named_Titles/"
                        "Giga%20Wing%202.png" },
         { "zerogunner2", "https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Naomi/main/Named_Titles/"
                          "Zero%20Gunner%202.png" },
-        { "animalcrossing", "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_GameCube/master/"
-                            "Named_Titles/Animal%20Crossing%20%28USA%29.png" },
+        { "chaosfield", "https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Naomi/main/Named_Titles/"
+                        "Chaos%20Field%20%28Japan%29%20%28GDL-0025%29.png" },
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++)
         if (!strcmp(T[i].id, id))

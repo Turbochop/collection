@@ -36,6 +36,8 @@ This release has:
 - MDK (MDK SDL, ported by Andrea Bogazzi)
 - Crazy Taxi, the arcade game and the Dreamcast game in one entry (the
   games' own programs, drawn by the Pinedra SPEC VR2 core)
+- Chaos Field (hust's port: the arcade game's own program, drawn by the
+  Pinedra SPEC VR2 core)
 - Abuse (Abuse 1.0.9, ported by Turbochop)
 - Cave Story (NXEngine-evo)
 - Tyrian (OpenTyrian)
@@ -255,6 +257,15 @@ then. Right after that the install prepares the game's files, which takes a
 minute or two. They run at full speed with the Processor clock at 1000 MHz
 (Settings, General). To leave, open the OSD and choose Quit to Pinedra
 Collection.
+
+Chaos Field is hust's port of MileStone's arcade game, on the same core. It
+needs the arcade's GD-ROM as MAME's cfield set has it: `gdl-0025.chd` and
+`cfield.zip`, both. Its program is downloaded when you install the game, so
+the MiSTer has to be online then. Right after that the install prepares the
+game's files, which takes about two minutes. A is the shot, B the sword and X
+the field change; Select puts in a coin. To leave, open the OSD and choose
+Quit to Pinedra Collection. hust's port:
+https://archive.org/details/chaosfield-mister
 
 Doom's games take add-ons, map packs and mods. Put a `.wad` file (with a
 `.deh` file of the same name if it comes with one), or a folder with one

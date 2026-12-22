@@ -242,6 +242,15 @@ static const game GAMES[] = {
     { "crazytaxi", "Crazy Taxi", "crazytaxi", "run", "arcade/crzytaxi", "Crazy Taxi for the SPEC VR2 core",
       { "arcade/crzytaxi.zip", "dc/1ST_READ.BIN", "dc/disc" }, { "Arcade (NAOMI)", "Dreamcast", "Dreamcast" }, "",
       "crzytaxi.zip and naomi.zip, or your European Dreamcast disc's image", NULL, NULL },
+    /* Takumi's Giga Wing 2 (Capcom, NAOMI, 2000), the arcade game's own program turned back into C and built to run on
+     * the ARM, drawn by the Pinedra SPEC VR2 core (CORE_FILES). DecompRecomp's port, laid out as Crazy Taxi's arcade
+     * game: the pin of the port's release in source.txt, unpacked into port/ (pin_ok), the player's gwing2.zip in the
+     * data folder as it is (install.c) and the folder's prepare.sh checks it. One version: no Version row */
+    { "gigawing2", "Giga Wing 2", "gigawing2", "run", "port/gw2", "Giga Wing 2 for the SPEC VR2 core",
+      { "gwing2.zip" }, { "Arcade (NAOMI)" }, "", "gwing2.zip, as MAME names it", NULL, NULL },
+    /* Psikyo's Zero Gunner 2 (NAOMI, 2001), DecompRecomp's port too, laid out as Giga Wing 2 */
+    { "zerogunner2", "Zero Gunner 2", "zerogunner2", "run", "port/zg2", "Zero Gunner 2 for the SPEC VR2 core",
+      { "zerogu2.zip" }, { "Arcade (NAOMI)" }, "", "zerogu2.zip, as MAME names it", NULL, NULL },
 #ifdef PND_OVERLAY
 #include "overlay/config_games.inc"
 #endif
@@ -278,6 +287,8 @@ static const struct { const char *id, *core; } CORE_NAMES[] = {
 #define VR2_ADJUST_NAME "p_SPEC VR2 picture"    /* the name its adjust program is loaded under (cores.txt) */
 static const struct { const char *id, *core; } CORE_FILES[] = {
     { "crazytaxi", VR2_CORE },
+    { "gigawing2", VR2_CORE },
+    { "zerogunner2", VR2_CORE },
 #ifdef PND_OVERLAY
 #include "overlay/config_core_files.inc"
 #endif
@@ -8064,6 +8075,18 @@ static const struct { const char *id, *text; } DESCS[] = {
                    "open the OSD and choose Quit to Pinedra Collection. The ports: "
                    "https://gitlab.com/catallo/crazy-taxi-naomi-port and "
                    "https://gitlab.com/catallo/crazy-taxi-dreamcast-port" },
+    { "gigawing2", "Takumi's vertical shooter of 2000 for Sega's NAOMI board, published by Capcom. This is the game "
+                   "itself. Its program was turned back into C and built to run natively on the MiSTer, and the "
+                   "Pinedra SPEC VR2 core draws for it as the board's graphics chip did. It needs your own copy of "
+                   "MAME's gwing2.zip; no BIOS set. The install checks the ROM set in a few seconds. To leave, open "
+                   "the OSD and choose Quit to Pinedra Collection. The port: "
+                   "https://gitlab.com/DecompRecomp/gigawing2-recomp" },
+    { "zerogunner2", "Psikyo's helicopter shooter of 2001 for Sega's NAOMI board. The Turn Marker lets the helicopter "
+                     "swing round and shoot in any direction. This is the game itself. Its program was turned back "
+                     "into C and built to run natively on the MiSTer, and the Pinedra SPEC VR2 core draws for it as "
+                     "the board's graphics chip did. It needs your own copy of MAME's zerogu2.zip; no BIOS set. The "
+                     "install checks the ROM set in a few seconds. To leave, open the OSD and choose Quit to Pinedra "
+                     "Collection. The port: https://gitlab.com/DecompRecomp/zerogunner2-recomp" },
     { "mdk", "Shiny Entertainment's 1997 third-person shooter. Guide Kurt Hectic through six minecrawlers "
              "with a ribbon parachute and a helmet-mounted sniper rifle. "
              "Ported to MiSTer by Andrea Bogazzi using Pinedra GPU. "

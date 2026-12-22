@@ -882,12 +882,8 @@ static void place(uint8_t *dst, const img *src, rect sn, rect dn, int fit)
 /* Duke Nukem 3D's title as the game draws it (EDuke32's screens.cpp): BETASCREEN over the whole
  * screen, DUKENUKEM at (160, 104) and THREEDEE at (160, 129), both at 60/64 size, centred by their
  * own offsets; palette index 255 is see-through */
-static int duke_tile(const char *dir, const char *archs, int t, const uint8_t *pal, img *m, int *xo, int *yo)
+static int duke_tile(const uint8_t *b, size_t n, int t, const uint8_t *pal, img *m, int *xo, int *yo)
 {
-    char name[24];
-    size_t n;
-    snprintf(name, sizeof name, "TILES%03d.ART", t / 256);
-    uint8_t *b = find_entry(dir, archs, name, &n, NULL, 0);
     int ok = 0;
     if (b && n >= 16) {
         int t0 = (int)rd32(b + 8), t1 = (int)rd32(b + 12), cnt = t1 - t0 + 1;
@@ -908,36 +904,53 @@ static int duke_tile(const char *dir, const char *archs, int t, const uint8_t *p
             }
         }
     }
-    free(b);
     return ok;
+}
+
+/* EDuke32's G_LoadLookups: after the count and that many remaps (number and 256 indices),
+ * TITLEPAL is the third palette on disk, after water and slime. */
+static int duke_palette(const char *dir, const char *arch, uint8_t *pal)
+{
+    size_t n;
+    uint8_t *p = find_entry(dir, arch, "LOOKUP.DAT", &n, NULL, 0);
+    size_t off = p && n ? 1 + p[0] * 257 + 2 * 768 : 0;
+    if (!off || n < off + 768) {
+        free(p);
+        p = find_entry(dir, arch, "PALETTE.DAT", &n, NULL, 0);
+        off = 0;
+        if (!p || n < 768) {
+            free(p);
+            return 0;
+        }
+    }
+    for (int i = 0; i < 768; i++)
+        pal[i] = (uint8_t)(p[off + i] << 2 | p[off + i] >> 4);     /* 6 bits a channel */
+    free(p);
+    return 1;
 }
 
 static int duke_title(const char *dir, const char *archs, uint8_t *rgba)
 {
+    /* All three tiles are in TILES009.ART. Take the palette from the same GRP. */
+    char arch[256];
     size_t n;
-    uint8_t *p = find_entry(dir, archs, "PALETTE.DAT", &n, NULL, 0), pal[768];
-    if (!p || n < 768) {
-        free(p);
-        return 0;
-    }
-    for (int i = 0; i < 768; i++)
-        pal[i] = (uint8_t)(p[i] << 2 | p[i] >> 4);     /* 6 bits a channel */
-    free(p);
+    uint8_t *tiles = find_entry(dir, archs, "TILES009.ART", &n, arch, sizeof arch), pal[768];
     img m;
     int xo, yo, ok = 0;
-    if (duke_tile(dir, archs, 2493, pal, &m, &xo, &yo)) {          /* BETASCREEN */
+    if (tiles && duke_palette(dir, arch, pal) && duke_tile(tiles, n, 2493, pal, &m, &xo, &yo)) {   /* BETASCREEN */
         place(rgba, &m, (rect){ 0 }, (rect){ 0 }, FIT_STRETCH);
         free(m.px);
         ok = 1;
     }
     static const struct { int tile, y; } LOGO[] = { { 2497, 104 }, { 2498, 129 } };   /* DUKENUKEM, THREEDEE */
     for (int k = 0; ok && k < 2; k++)
-        if (duke_tile(dir, archs, LOGO[k].tile, pal, &m, &xo, &yo)) {
+        if (duke_tile(tiles, n, LOGO[k].tile, pal, &m, &xo, &yo)) {
             float s = 60 / 64.0f, x0 = 160 - (m.w / 2 + xo) * s, y0 = LOGO[k].y - (m.h / 2 + yo) * s;
             place(rgba, &m, (rect){ 0 }, (rect){ x0 / 320, y0 / 200, (x0 + m.w * s) / 320, (y0 + m.h * s) / 200 },
                   FIT_STRETCH);
             free(m.px);
         }
+    free(tiles);
     return ok;
 }
 
@@ -1205,9 +1218,13 @@ static void art_key(const char *dir, const recipe *r, char *key, size_t n)
 #ifdef PND_OVERLAY
 #include "overlay/art_key.inc"
 #endif
-    if (r->special == SP_DUKE)
+    if (r->special == SP_DUKE) {
         key_alts(key, n, dir, r->l[0].arch);
-    else {
+        /* Replace pictures made with the gameplay palette without expiring other games. */
+        size_t k = strlen(key);
+        if (k && k < n)
+            snprintf(key + k, n - k, " TITLEPAL");
+    } else {
         for (int i = 0; i < 3 && r->l[i].arch; i++) {
             size_t before = strlen(key);
             key_alts(key, n, dir, r->l[i].arch[0] ? r->l[i].arch : r->l[i].entry);

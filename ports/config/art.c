@@ -1086,6 +1086,7 @@ static const recipe RECIPES[] = {
     /* Crazy Taxi (Pinedra's ports for the SPEC VR2 core): the arcade game's title screen, whole. The arcade's ROM
      * set gives none that is read here, and the Dreamcast's files are there only after the first start */
     { "crazytaxi@thumb", SP_NONE, { { "", "crazytaxi.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
+    { "pilotwings64@thumb", SP_NONE, { { "", "pilotwings64.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
     /* Animal Crossing (kimchiman52's port): the title screen from libretro-thumbnails */
     { "animalcrossing@thumb", SP_NONE, { { "", "animalcrossing.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
     /* Touhou 6 and 7 (kimchiman52's ports): title.jpg, which the port's package installs beside the game */
@@ -1147,6 +1148,8 @@ const char *art_thumb(const char *id)
                            "title.png" },
         { "crazytaxi", "https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Naomi/main/Named_Titles/"
                        "Crazy%20Taxi.png" },
+        { "pilotwings64", "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_64/master/"
+                          "Named_Titles/Pilotwings%2064%20%28USA%29.png" },
         { "animalcrossing", "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_GameCube/master/"
                             "Named_Titles/Animal%20Crossing%20%28USA%29.png" },
         { "gigawing2", "https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Naomi/main/Named_Titles/"

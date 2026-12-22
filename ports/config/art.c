@@ -39,6 +39,7 @@ typedef struct { int w, h; uint8_t *px; } img;     /* RGBA, rows from the top */
 
 static unsigned rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static unsigned rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+#include "dfgob.h"
 
 /* ---- files ------------------------------------------------------------------------------------ */
 
@@ -311,6 +312,19 @@ static uint8_t *arc_entry(const char *path, const char *name, size_t *n)
         r = pak_entry(f, h, name, n);
     else if (hn >= 12 && (!memcmp(h, "IWAD", 4) || !memcmp(h, "PWAD", 4)))
         r = wad_entry(f, h, name, n);
+    else if (hn >= 8 && !memcmp(h, "GOB\n", 4)) {
+        unsigned count;
+        df_entry *entries = df_directory(f, &count);
+        for (unsigned i = 0; i < count; i++) {
+            df_entry *e = entries + i;
+            if (!strcasecmp(e->name, name) && e->len <= 64032) {
+                r = read_at(f, e->off, e->len);
+                *n = e->len;
+                break;
+            }
+        }
+        free(entries);
+    }
     else if (hn >= 16 && !memcmp(h, "KenSilverman", 12))
         r = grp_entry(f, h, name, n);
     else if (hn >= 15 && !memcmp(h, "RBF1.23", 7))
@@ -468,6 +482,21 @@ static int glxs_decode(const uint8_t *b, size_t n, img *m)
             uint8_t *d = m->px + 4 * ((size_t)y * w + x);
             d[0] = s[0], d[1] = s[1], d[2] = s[2], d[3] = 255;
         }
+    return 1;
+}
+
+/* WAIT.BM is uncompressed, bottom-up by columns. WAIT.PAL uses six bits per channel. */
+static int df_wait_decode(const uint8_t *b, size_t n, const uint8_t *pal, img *m)
+{
+    if (!pal || n != 64032 || memcmp(b, "BM \036", 4) || rd16(b + 4) != 320 || rd16(b + 6) != 200 ||
+        rd16(b + 14) || !img_new(m, 320, 200))
+        return 0;
+    uint8_t rgb[768];
+    for (int i = 0; i < 768; i++)
+        rgb[i] = (pal[i] << 2) | (pal[i] >> 4);
+    for (int y = 0; y < 200; y++)
+        for (int x = 0; x < 320; x++)
+            put_pal(m, y * 320 + x, rgb, b[32 + 200 * x + 199 - y], 255);
     return 1;
 }
 
@@ -960,7 +989,7 @@ static int duke_title(const char *dir, const char *archs, uint8_t *rgba)
 /* ---- what each game's picture is ------------------------------------------------------------- */
 
 /* K_DOOMLOGO: a Doom picture, see-through where its columns have no pixels */
-enum { K_PIC, K_DOOMPIC, K_RAW320, K_GLXS, K_DOOMLOGO, K_ABUSE };
+enum { K_PIC, K_DOOMPIC, K_RAW320, K_GLXS, K_DOOMLOGO, K_ABUSE, K_DF_WAIT };
 typedef struct {
     const char *arch, *entry;       /* archives and entries, '|' between: the first found (arch "": files) */
     int kind;
@@ -1080,6 +1109,8 @@ static const recipe RECIPES[] = {
                 "singleplayer/mission14/loading.jpg", K_PIC, NULL, NULL, { 0.36f, 0.275f, 0.935f, 0.685f }, WHOLE,
                 FIT_COVER } } },
     { "voodoo-lights@thumb", SP_NONE, { { "", "voodoo-lights.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
+    { "darkforces", SP_NONE, { { "TEXTURES.GOB", "WAIT.BM", K_DF_WAIT, "DARK.GOB", "WAIT.PAL",
+                                 WHOLE, WHOLE, FIT_STRETCH } } },
     { "mdk", SP_NONE, { { "", "MISC/MDKS_001.GIF", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
 #ifdef PND_OVERLAY
 #include "overlay/art_recipes.inc"
@@ -1149,6 +1180,8 @@ static int layer_draw(const char *dir, const layer *l, uint8_t *rgba)
     int ok;
     if (l->kind == K_DOOMPIC || l->kind == K_DOOMLOGO)
         ok = doompic_decode(b, n, pal, &m, l->kind == K_DOOMLOGO);
+    else if (l->kind == K_DF_WAIT)
+        ok = df_wait_decode(b, n, pal, &m);
     else if (l->kind == K_RAW320)
         ok = raw320_decode(b, n, pal, &m);
     else if (l->kind == K_ABUSE)

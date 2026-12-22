@@ -407,6 +407,16 @@ static const rule MDK[] = {
 };
 #undef MDK_LEVEL
 #undef MDK_FILE
+
+static const rule DARKFORCES[] = {
+    R("", "DARK.GOB", "", 1, 2, PAK_ANY, NULL, NULL),
+    R("", "SOUNDS.GOB", "", 1, 2, PAK_ANY, NULL, NULL),
+    R("", "SPRITES.GOB", "", 1, 2, PAK_ANY, NULL, NULL),
+    R("", "TEXTURES.GOB", "", 1, 2, PAK_ANY, NULL, NULL),
+    R("LFD", "AGENTMNU.LFD", "LFD", 1, 2, PAK_ANY, NULL, NULL),
+    R("LFD", "MENU.LFD", "LFD", 1, 2, PAK_ANY, NULL, NULL),
+    R("LFD", "*.LFD", "LFD", 0, 2, PAK_ANY, NULL, NULL),
+};
 #ifdef PND_OVERLAY
 #include "overlay/install_rules.inc"
 #endif
@@ -490,6 +500,8 @@ static const game_rules GAMES[] = {
       "the folder with tyrian1.lvl (the freeware's tyrian21, or Tyrian 2000's)"),
     GS("mdk", MDK, "setup_mdk_1.0_hotfix_(56405).exe", "The original MDK is on GOG.",
       "the TRAVERSE, FALL3D, STREAM and MISC folders from the installed game"),
+    G("darkforces", DARKFORCES, 0, "Use your installed copy of the original PC release of Star Wars: Dark Forces.",
+      "DARK.GOB, SOUNDS.GOB, SPRITES.GOB, TEXTURES.GOB and the LFD folder"),
 #ifdef PND_OVERLAY
 #include "overlay/install_games.inc"
 #endif
@@ -1851,6 +1863,7 @@ int install_size_mb(const char *game_id)
         { "tnt", 25 }, { "hexen", 25 }, { "deathkings", 10 }, { "heretic", 20 }, { "cavestory", 6 }, { "tyrian", 12 },
         { "abuse", 170 }, { "homeworld", 320 },
         { "mdk", 155 },
+        { "darkforces", 70 },
         { "crazytaxi", 1320 }, { "gigawing2", 150 }, { "zerogunner2", 150 }, { "chaosfield", 530 },
 #ifdef PND_OVERLAY
 #include "overlay/install_sizes.inc"

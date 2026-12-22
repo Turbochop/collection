@@ -43,6 +43,7 @@ extern int stbi_zlib_decode_noheader_buffer(char *obuffer, int olen, const char 
 
 static unsigned rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
 static unsigned rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+#include "dfgob.h"
 
 static uint8_t *read_at(FILE *f, unsigned long off, size_t n)
 {
@@ -713,6 +714,37 @@ static void scan_adx(const char *disc, const char *id, ilist *L)
     qsort(L->v + first, (size_t)(L->n - first), sizeof *L->v, by_key);
 }
 
+/* The PC game's GMD files wrap a Standard MIDI File in a short iMUSE header. */
+static void scan_df(const char *path, ilist *L)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return;
+    unsigned count;
+    df_entry *entries = df_directory(f, &count);
+    for (unsigned i = 0; i < count; i++) {
+        df_entry *e = entries + i;
+        char *dot = strrchr(e->name, '.');
+        uint8_t h[44];
+        if (!dot || strcasecmp(dot, ".GMD") || e->len < sizeof h || e->len > (1u << 20) ||
+            fseek(f, e->off, SEEK_SET) || fread(h, 1, sizeof h, f) != sizeof h ||
+            memcmp(h, "MIDI", 4) || memcmp(h + 30, "MThd", 4))
+            continue;
+        item *it = push(L);
+        if (!it)
+            break;
+        *dot = 0;
+        title_case(e->name, it->t.label, sizeof it->t.label);
+        snprintf(it->t.path, sizeof it->t.path, "%s", path);
+        it->t.kind = MT_RANGE;
+        it->t.off = e->off + 30;
+        it->t.len = e->len - 30;
+        it->t.midi = 1;
+    }
+    free(entries);
+    fclose(f);
+}
+
 static void scan_grp(const char *path, int midi_ok, ilist *L)
 {
     if (!midi_ok)
@@ -864,6 +896,7 @@ static const struct { const char *id, *src; } SRC[] = {
     /* Tyrian: the freeware's or Tyrian 2000's songs, its folder tyrian21 too where a player copied it whole */
     { "tyrian", "t music.mus|tyrian21/music.mus" },
     { "mdk", "sni TRAVERSE" },
+    { "darkforces", "gob SOUNDS.GOB" },
 #ifdef PND_OVERLAY
 #include "overlay/music_src.inc"
 #endif
@@ -914,6 +947,8 @@ int music_tracks(const char *dir, const char *id, int midi_ok, mtrack **out)
         int first = L.n;
         if (!strcmp(kind, "d"))
             scan_dir(p, midi_ok, &L);
+        else if (!strcmp(kind, "gob") && midi_ok)
+            scan_df(p, &L);
         else if (!strcmp(kind, "sni"))
             scan_mdk(p, &L);
         else if (!strcmp(kind, "z"))

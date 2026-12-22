@@ -33,6 +33,11 @@ static const short Q3MODES[][2] = {
 #endif
 #define N(a) ((int)(sizeof a / sizeof a[0]))
 
+/* The order of hdmiMode in the Pinedra port of The Force Engine. */
+static const short DF_MODES[][2] = {
+    { 640, 480 }, { 720, 540 }, { 800, 600 }, { 960, 720 }, { 640, 360 }, { 960, 540 }, { 1280, 720 },
+};
+
 typedef struct {
     const char *id;
     const char *file[2];        /* by the data alternative; [0] for the others */
@@ -61,6 +66,7 @@ static const gcfg CFGS[] = {
       "r_customheight", "r_mode", Q3MODES, N(Q3MODES), 0 },
     Q3("teamarena", "home/missionpack/q3config.cfg"),
     { "mdk", { "user/settings.cfg" }, INI, "", "exclusive_size", NULL, NULL, NULL, 0, 0 },
+    { "darkforces", { "user/settings.ini" }, INI, "", NULL, NULL, "hdmiMode", DF_MODES, N(DF_MODES), 0 },
 #ifdef PND_OVERLAY
 #include "overlay/gamecfg_rows.inc"
 #endif
@@ -174,7 +180,7 @@ static void path_of(char *p, size_t n, const char *dir, const char *id, int data
 static int size_in(const char *buf, const gcfg *c, int *w, int *h)
 {
     /* MDK SDL stores both dimensions in a single key. */
-    if (!c->h) {
+    if (c->w && !c->h) {
         size_t s, e;
         int n = 0;
         if (!find(buf, c, c->w, &s, &e))
@@ -191,7 +197,7 @@ static int size_in(const char *buf, const gcfg *c, int *w, int *h)
             *w = c->modes[m][0], *h = c->modes[m][1];
             return 1;
         }
-        if (m != -1)
+        if (m != -1 || !c->w)
             return -1;
     } else if (!num(buf, c, c->w, w)) {
         return 0;
@@ -267,9 +273,20 @@ int gamecfg_write(const char *dir, const char *id, int data, int w, int h)
         return 0;
     }
     const char *nl = strstr(buf, "\r\n") ? "\r\n" : "\n";
-    if (c->mode)
-        buf = put(buf, &len, c, c->mode, -1, 0, nl);
-    if (buf)
+    if (c->mode) {
+        int mode = -1;
+        if (!c->w) {
+            for (int i = 0; i < c->nmodes; i++)
+                if (c->modes[i][0] == w && c->modes[i][1] == h)
+                    mode = i;
+            if (mode < 0) {
+                free(buf);
+                return -1;
+            }
+        }
+        buf = put(buf, &len, c, c->mode, mode, 0, nl);
+    }
+    if (buf && c->w)
         buf = put(buf, &len, c, c->w, w, c->h ? 0 : h, nl);
     if (buf && c->h)
         buf = put(buf, &len, c, c->h, h, 0, nl);

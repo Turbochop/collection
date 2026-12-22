@@ -34,6 +34,7 @@ This release has:
 - Duke Nukem 3D (EDuke32)
 - Homeworld (Gardens of Kadesh, ported by jschulbach)
 - MDK (MDK SDL, ported by Andrea Bogazzi)
+- Star Wars: Dark Forces (The Force Engine, ported by Andrea Bogazzi)
 - Crazy Taxi, the arcade game and the Dreamcast game in one entry (the
   games' own programs, drawn by the Pinedra SPEC VR2 core)
 - Chaos Field (hust's port: the arcade game's own program, drawn by the
@@ -240,6 +241,9 @@ Homeworld needs three files from your own copy: `Homeworld.big`,
 Steam). An original CD version works too, in English and patched to 1.05:
 from its folder copy `Update.big` as well, which holds the patch's data.
 Add the `Movies` folder if you want the cutscenes.
+
+Dark Forces uses the original PC game's DARK.GOB, SOUNDS.GOB, SPRITES.GOB,
+TEXTURES.GOB and the complete LFD folder. Press Select for graphics and controls.
 
 MDK installs from GOG's setup file, `setup_mdk_1.0_hotfix_(56405).exe`, or
 from the `TRAVERSE`, `FALL3D`, `STREAM` and `MISC` folders of the game

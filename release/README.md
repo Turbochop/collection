@@ -45,6 +45,8 @@ This release has:
   from archive.org)
 - Super Geometry Dust (Turbochop's port, which Pinedra Collection installs
   from their GitHub)
+- Touhou 6, Touhou 7 and Animal Crossing (kimchiman52's ports, which
+  Pinedra Collection installs from his GitHub)
 - GLExcess, an OpenGL demo from 2001, and Voodoo Lights, a screensaver for
   3dfx's Voodoo from 1997
 
@@ -65,7 +67,9 @@ wrong"). News and new versions: https://www.patreon.com/pinedragpu
   Steam). The demos and the titles "Get the game" downloads need nothing
   else. For Marvel vs. Capcom 2 and Capcom vs. SNK 2: the arcade's ROM set or
   GD-ROM, or an image of your own Dreamcast disc. For Ikaruga and Under
-  Defeat: the arcade's GD-ROM.
+  Defeat: the arcade's GD-ROM. For Touhou 6 and 7: the files of your own copy
+  of the Windows game. For Animal Crossing: an image of your own USA
+  GameCube disc.
 - Keyboard and mouse, or a controller.
 - Any display the MiSTer can drive: HDMI, or analog video including 15 kHz
   CRTs. Games start at 640 × 480, which works everywhere.
@@ -168,6 +172,17 @@ the arcade's GD-ROM as MAME's undefeat set has it: gdl-0035.chd and
 undefeat.zip. Its first start unpacks the GD-ROM, which takes a minute or two.
 Its options are in its OSD. hust's port:
 https://archive.org/details/underdefeat-mister
+
+Touhou 6, Touhou 7 and Animal Crossing are kimchiman52's ports, which
+Pinedra Collection installs the same way, from his GitHub, and starts through
+their own MiSTer main programs. Touhou 6 needs the files of your own copy of
+the game at version 1.02h: its six .DAT files and its bgm folder (the Steam
+edition's files do not work). Touhou 7 needs version 1.00b's th07.dat and
+thbgm.dat. Animal Crossing needs the image of your own USA disc (GAFE01,
+revision 0) as a .iso or .gcm. Their options are in their OSD. kimchiman52's
+ports: https://github.com/kimchiman52/th06-mister,
+https://github.com/kimchiman52/th07-mister and
+https://github.com/kimchiman52/animal-crossing-mister
 
 While Pinedra Collection runs, it asks for new releases of these ports. A
 newer one puts UPDATE on the game's picture and an Update button beside

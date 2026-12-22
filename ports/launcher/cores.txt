@@ -32,6 +32,9 @@ MVC2 Pinedra|mvc2|main
 CVS2 Pinedra|cvs2|main
 Ikaruga Pinedra|ikaruga|main
 Under Defeat Pinedra|underdefeat|main
+TH06|th06|main
+TH07|th07|main
+ACGC|animalcrossing|main
 p_GLExcess|glexcess|run
 p_Super Geometry Dust|super-geometry-dust|run
 p_Abuse|abuse|run

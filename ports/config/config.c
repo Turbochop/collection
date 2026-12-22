@@ -193,6 +193,13 @@ static const game GAMES[] = {
     /* hust's port of G.Rev's NAOMI shooter, as his Ikaruga */
     { "underdefeat", "Under Defeat", "underdefeat", "main", "source.txt", "hust's port",
       { NULL }, { "Arcade" }, "", "gdl-0035.chd with undefeat.zip", NULL, NULL },
+    /* kimchiman52's ports */
+    { "th06", "Touhou 6", "th06", "main", "source.txt", "kimchiman52's port",
+      { NULL }, { "PC" }, "", "the six .DAT files and the bgm folder of Touhou 6 v1.02h", NULL, NULL },
+    { "th07", "Touhou 7", "th07", "main", "source.txt", "kimchiman52's port",
+      { NULL }, { "PC" }, "", "th07.dat and thbgm.dat of Touhou 7 v1.00b", NULL, NULL },
+    { "animalcrossing", "Animal Crossing", "animalcrossing", "main", "source.txt", "kimchiman52's port",
+      { NULL }, { "GameCube" }, "", "your USA disc's image (GAFE01), .iso or .gcm", NULL, NULL },
     /* Paolo Martella's OpenGL demo of 2001, its twelve scenes in a loop (ports/glexcess; 0.25.0,
      * treated like any other title): Get the game downloads its textures and its soundtrack from its
      * own site (install.c's DEMOS) into its data folder */
@@ -250,6 +257,8 @@ static const struct { const char *id, *core; } CORE_NAMES[] = {
     { "ikaruga", "Ikaruga Pinedra" },
     /* hust's Under Defeat: the same, its setup's [Under Defeat Pinedra] */
     { "underdefeat", "Under Defeat Pinedra" },
+    /* kimchiman52's ports: their shortcuts' setname, as their setups' MiSTer.ini sections name them */
+    { "th06", "TH06" }, { "th07", "TH07" }, { "animalcrossing", "ACGC" },
 #ifdef PND_OVERLAY
 #include "overlay/config_core_names.inc"
 #endif
@@ -849,11 +858,18 @@ static const char *games_root(void)
 
 /* ---- gibletto's ports (0.21.0) -------------------------------------------------------------- */
 
+/* kimchiman52's three: their data is on the SD card only */
+static int kimch_dir(const char *dir)
+{
+    return !strcmp(dir, "th06") || !strcmp(dir, "th07") || !strcmp(dir, "animalcrossing");
+}
+
 /* his games (GAMES' script "main"): installed by his own setup, started by his own MiSTer main; hust's
- * Ikaruga and Under Defeat the same way (their setups modelled on his) */
+ * Ikaruga and Under Defeat the same way (their setups modelled on his), and kimchiman52's three */
 static int main_dir(const char *dir)
 {
-    return !strcmp(dir, "mvc2") || !strcmp(dir, "cvs2") || !strcmp(dir, "ikaruga") || !strcmp(dir, "underdefeat");
+    return !strcmp(dir, "mvc2") || !strcmp(dir, "cvs2") || !strcmp(dir, "ikaruga") || !strcmp(dir, "underdefeat") ||
+           kimch_dir(dir);
 }
 static int main_game(int g) { return main_dir(GAMES[g].dir); }
 /* hust's: their releases on archive.org (source.txt's address in their item; ia_latest) */
@@ -870,7 +886,9 @@ static int no_move(int g) { return main_game(g) || ext_game(g); }
 
 /* a game's versions, as his shortcuts name them to his main (<file path>: --arcade, --dc), and the
  * files that tell each is there, in a folder below games/DIR, as his launchers look for them
- * (games/mvc2/mvc2-pinedra, games/cvs2/cvs2-pinedra) */
+ * (games/mvc2/mvc2-pinedra, games/cvs2/cvs2-pinedra): any one of the names between '|', each of the groups
+ * between '&' */
+#define KOUMAKYOU "\xe7\xb4\x85\xe9\xad\x94\xe9\x83\xb7"   /* Touhou 6's Japanese name, Koumakyou, in UTF-8 */
 typedef struct { const char *id, *label, *path, *dir, *files; } main_ver;
 static const main_ver MAIN_VERS[] = {
     { "mvc2", "Arcade", "arcade", "roms/mvsc2", "mvsc2.bin|mvsc2.zip|epr-23085a.ic11" },
@@ -886,6 +904,11 @@ static const main_ver MAIN_VERS[] = {
     /* Under Defeat: the same, MAME's undefeat set in roms/undefeat */
     { "underdefeat", "Arcade", "arcade", "roms/undefeat", "gdl-0035.chd" },
     { "underdefeat", "Arcade", "arcade", "data", "main.bin" },
+    /* kimchiman52's: the player's files in the game's own folder */
+    { "th06", "PC", "pc", ".", KOUMAKYOU "CM.DAT&" KOUMAKYOU "ED.DAT&" KOUMAKYOU "IN.DAT&" KOUMAKYOU "MD.DAT&"
+      KOUMAKYOU "ST.DAT&" KOUMAKYOU "TL.DAT" },
+    { "th07", "PC", "pc", ".", "th07.dat&thbgm.dat" },
+    { "animalcrossing", "GameCube", "gc", "disc", "*.iso|*.gcm|where.txt" },
 };
 #define NMAIN_VERS ((int)(sizeof MAIN_VERS / sizeof MAIN_VERS[0]))
 
@@ -933,9 +956,13 @@ static unsigned main_versions_at(const char *id, const char *base)
     for (int i = 0; i < NMAIN_VERS; i++) {
         if (strcmp(MAIN_VERS[i].id, id))
             continue;
-        char d[800];
+        char d[800], all[160], *save;
         snprintf(d, sizeof d, "%.600s/%s", base, MAIN_VERS[i].dir);
-        if (!dir_has(d, MAIN_VERS[i].files))
+        snprintf(all, sizeof all, "%s", MAIN_VERS[i].files);
+        int has = 1;
+        for (char *t = strtok_r(all, "&", &save); t && has; t = strtok_r(NULL, "&", &save))
+            has = dir_has(d, t);
+        if (!has)
             continue;
         /* a disc: a Dreamcast's (its program 1ST_READ.BIN; a PlayStation 2 disc of the same name, one
          * Capcom vs. SNK 2 download, is not), a .chd as it is (not read here) */
@@ -957,7 +984,7 @@ static unsigned main_versions_at(const char *id, const char *base)
 static unsigned main_versions(const char *id, const char *dir)
 {
     unsigned m = 0;
-    for (int i = 0; i < nstores; i++) {
+    for (int i = 0; i < (kimch_dir(dir) ? 1 : nstores); i++) {       /* stores[0]: the SD card */
         char b[700];
         snprintf(b, sizeof b, "%.500s/games/%s", stores[i].mount, dir);
         m |= main_versions_at(id, b);
@@ -1052,7 +1079,8 @@ static const char *data_path(const char *dir)
     if (main_dir(dir)) {
         /* gibletto's ports: games/DIR (not games/pinedra/DIR) on the first drive that holds a version's
          * data, the USB drives first, as his launchers look; else on the default games folder's
-         * drive. His program and the saves stay on the SD card's games/DIR whatever (his setup) */
+         * drive. His program and the saves stay on the SD card's games/DIR whatever (his setup).
+         * kimchiman52's: the SD card's alone (kimch_dir) */
         for (int i = 0; i < nstores; i++) {
             char c[700];
             snprintf(c, sizeof c, "%.400s/games/%s", stores[i].mount, dir);
@@ -1062,7 +1090,9 @@ static const char *data_path(const char *dir)
         }
         const char *gr = games_root(), *tail = "/games/pinedra";
         size_t gl = strlen(gr), tl = strlen(tail);
-        if (best >= 0)
+        if (kimch_dir(dir))
+            snprintf(p, sizeof p, "%s/games/%s", fat_base(), dir);
+        else if (best >= 0)
             snprintf(p, sizeof p, "%.400s/games/%s", stores[best].mount, dir);
         else if (gl > tl && !strcmp(gr + gl - tl, tail))
             snprintf(p, sizeof p, "%.*s/games/%s", (int)(gl - tl), gr, dir);
@@ -2238,7 +2268,7 @@ static int mgl_write_f(const char *mgl, const char *name, const char *file)
 
 static int mgl_write(const char *mgl, const char *name) { return mgl_write_f(mgl, name, NULL); }
 
-/* whether the shortcut MGL is mgl_write_f's for NAME and FILE (NULL: any) (a shortcut of a version
+/* whether the shortcut MGL is mgl_write_f's for NAME and FILE (NULL: one without a file line) (a shortcut of a version
  * before, with same_dir="1", is not: it is made anew) */
 static int mgl_names_f(const char *mgl, const char *name, const char *file)
 {
@@ -2252,7 +2282,7 @@ static int mgl_names_f(const char *mgl, const char *name, const char *file)
     size_t k = fread(buf, 1, sizeof buf - 1, f);
     fclose(f);
     buf[k] = 0;
-    return strstr(buf, rbf) && strstr(buf, set) && (!file || strstr(buf, fp));
+    return strstr(buf, rbf) && strstr(buf, set) && (file ? strstr(buf, fp) != NULL : !strstr(buf, "<file"));
 }
 
 static int shared_core(void)
@@ -3749,6 +3779,9 @@ static const char *main_path(int g)
 {
     if (!main_game(g))
         return NULL;
+    /* kimchiman52's three: no file line */
+    if (kimch_dir(GAMES[g].dir))
+        return NULL;
     const char *labels[4], *paths[4];
     int n = main_list(GAMES[g].id, labels, paths), k = main_eff(g);
     return k >= 0 && k < n ? paths[k] : NULL;
@@ -3795,8 +3828,9 @@ static int main_rows(int g, int *rows)
          * where the OSD's take effect at the next (Reset game) */
         rows[n++] = SET_RES_MAIN, rows[n++] = SET_SCAN, rows[n++] = SET_IKA_TEX, rows[n++] = SET_IKA_CHAIN;
         rows[n++] = SET_IKA_MIPS, rows[n++] = SET_IKA_ROTATE, rows[n++] = SET_IKA_FLIP, rows[n++] = SET_IKA_SCALE;
-    } else if (!strcmp(GAMES[g].id, "underdefeat")) {
-        /* Under Defeat: Analog video alone; its Resolution and the rest are its OSD's options */
+    } else if (!strcmp(GAMES[g].id, "underdefeat") || !strcmp(GAMES[g].id, "th06") || !strcmp(GAMES[g].id, "th07") ||
+               !strcmp(GAMES[g].id, "animalcrossing")) {
+        /* Under Defeat, and kimchiman52's: Analog video alone; the rest are their OSD's options */
         rows[n++] = SET_SCAN;
     }
     return n;
@@ -7940,6 +7974,25 @@ static const struct { const char *id, *text; } DESCS[] = {
                      "buttons once in the OSD, as for any core. The OSD also has the game's Resolution "
                      "and its picture options. Hold Start and Coin for two seconds to quit. hust's port: "
                      "https://archive.org/details/underdefeat-mister" },
+    { "th06", "Team Shanghai Alice's 2002 vertical bullet-hell shooter for Windows, the Embodiment of Scarlet Devil: "
+              "Reimu or Marisa against a mist that covers Gensokyo. kimchiman52's port of GensokyoClub's "
+              "decompilation runs the game natively on the MiSTer, drawn by Pinedra GPU, from your own copy of "
+              "version 1.02h: its six .DAT files and its bgm folder (the Steam edition's files do not work). The OSD "
+              "has the game's Orientation for a monitor on its side, Hitbox and Language (Japanese, or Touhou Patch "
+              "Center's English, Korean, Chinese, French and Spanish), and Restart. kimchiman52's port: "
+              "https://github.com/kimchiman52/th06-mister" },
+    { "th07", "Team Shanghai Alice's 2003 vertical bullet-hell shooter for Windows, Perfect Cherry Blossom: spring "
+              "will not come to Gensokyo. kimchiman52's port of some100's decompilation runs the game natively on the "
+              "MiSTer, drawn by Pinedra GPU, from your own copy of version 1.00b: th07.dat and thbgm.dat. The OSD has "
+              "the game's Orientation for a monitor on its side and Language (Japanese, or Touhou Patch Center's "
+              "English, Korean, Chinese, French and Spanish), and Restart. kimchiman52's port: "
+              "https://github.com/kimchiman52/th07-mister" },
+    { "animalcrossing", "Nintendo's 2002 life in a village of animals for the GameCube, its days and seasons on the "
+                        "clock. kimchiman52's port of Nookery, the PC port of ACreTeam's decompilation, runs the game "
+                        "natively on the MiSTer, drawn by Pinedra GPU, from the image of your own USA disc "
+                        "(GAFE01, revision 0) as a .iso or .gcm; its setup checks the disc. Save in the game before "
+                        "you leave, as on the GameCube. The OSD has the volume, what the d-pad does, and Restart. "
+                        "kimchiman52's port: https://github.com/kimchiman52/animal-crossing-mister" },
     { "heretic", "Raven Software's 1994 dark-fantasy shooter on the Doom engine: an elf against the Serpent Riders, "
                  "with an inventory of magic artifacts, flight and looking up and down. Get the demo downloads the "
                  "shareware episode. The full game, Shadow of the Serpent Riders, comes from GOG's or Steam's Heretic "

@@ -361,6 +361,54 @@ int main(int argc, char **argv)
     if (make("homeworld36", "homeworld"))
         check("homeworld (the Remastered Collection's archive)", px, 0.5f, 0.5f, 30, 60, 200, 2);
 
+    /* Abuse: an icon alone under data/, then the game's title screen beside it. Adding the
+     * archive must replace the kept icon. A truncated archive still leaves the icon usable. */
+    {
+        char dir[1024], cache[1024], path[1100];
+        snprintf(dir, sizeof dir, "%s/abuse", base);
+        snprintf(cache, sizeof cache, "%s/cache", base);
+        snprintf(path, sizeof path, "%s/data/art/title.spe", dir);
+        mkdirs("abuse/data/art");
+        unlink(path);
+        membuf icon = { 0 };
+        uint8_t rgb[] = { 30, 60, 90 };
+        stbi_write_bmp_to_func(mem_put, &icon, 1, 1, 3, rgb);
+        put_file("abuse/data/icon.bmp", icon.b, icon.n);
+        mkdirs("abuse_icon");
+        put_file("abuse_icon/icon.bmp", icon.b, icon.n);
+        free(icon.b);
+        if (make("abuse_icon", "abuse"))
+            check("abuse top-level icon", px, 0.5f, 0.5f, 30, 60, 90, 2);
+        if (art_get(cache, dir, "abuse", px))
+            check("abuse icon", px, 0.5f, 0.5f, 30, 60, 90, 2);
+        else
+            printf("FAIL: abuse icon under data/\n"), bad++;
+
+        a.n = 0;
+        wname(&a, "SPEC1.0", 8), w16(&a, 2);
+        unsigned start = 10 + 11 + sizeof "title_screen" + 11 + sizeof "palette";
+        w8(&a, 4), w8(&a, sizeof "title_screen"), wname(&a, "title_screen", sizeof "title_screen");
+        w8(&a, 0), w32(&a, 64004), w32(&a, start);
+        w8(&a, 2), w8(&a, sizeof "palette"), wname(&a, "palette", sizeof "palette");
+        w8(&a, 0), w32(&a, 770), w32(&a, start + 64004);
+        w16(&a, 320), w16(&a, 200);
+        for (int i = 0; i < 64000; i++)
+            w8(&a, 200);
+        w16(&a, 256), wbytes(&a, pal, 768);
+        put_file("abuse/data/art/title.spe", a.b, a.n);
+        if (art_get(cache, dir, "abuse", px))
+            check("abuse title under data/", px, 0.5f, 0.5f, 200, 55, 7, 2);
+        else
+            printf("FAIL: abuse title under data/\n"), bad++;
+        put_file("abuse/data/art/title.spe", a.b, a.n - 1);
+        if (make("abuse", "abuse"))
+            check("abuse truncated", px, 0.5f, 0.5f, 30, 60, 90, 2);
+        mkdirs("abuse_top/art");
+        put_file("abuse_top/art/title.spe", a.b, a.n);
+        if (make("abuse_top", "abuse"))
+            check("abuse title", px, 0.5f, 0.5f, 200, 55, 7, 2);
+    }
+
     /* a picture as a PNG for other programs (art_png): read back, its pixels are the picture's without the alpha */
     {
         static uint8_t src[ART_W * ART_H * 4];

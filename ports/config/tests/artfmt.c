@@ -250,6 +250,45 @@ int main(int argc, char **argv)
     if (make("hexen", "deathkings"))
         check("deathkings top", px, 0.5f, 0.25f, 30, 225, 7, 2), check("deathkings bottom", px, 0.5f, 0.75f, 220, 35, 7, 2);
 
+    /* Duke: index 1 is purple in the game and gold in TITLEPAL. Two remaps precede the
+     * palettes here. A short or missing LOOKUP.DAT falls back to this GRP's PALETTE.DAT. */
+    {
+        uint8_t game[768] = { 0 }, lookup[1 + 2 * 257 + 3 * 768] = { 2 };
+        uint8_t *title = lookup + 1 + 2 * 257 + 2 * 768;
+        game[3] = 32, game[5] = 63;
+        title[3] = 63, title[4] = 40;
+        /* TILES009.ART: a background (2493) and both words of the logo (2497, 2498). */
+        a.n = 0;
+        w32(&a, 1), w32(&a, 6), w32(&a, 2493), w32(&a, 2498);
+        for (int i = 0; i < 2; i++)
+            w16(&a, 16), w16(&a, 0), w16(&a, 0), w16(&a, 0), w16(&a, 16), w16(&a, 16);
+        for (int i = 0; i < 6; i++)
+            w32(&a, 0);
+        for (int i = 0; i < 3 * 16 * 16; i++)
+            w8(&a, i < 16 * 16 ? 0 : 1);
+        const char *dirs[] = { "duke", "duke_short", "duke_base" };
+        for (int i = 0; i < 3; i++) {
+            size_t len = sizeof lookup - (i == 1);
+            c.n = 0;
+            wbytes(&c, "KenSilverman", 12), w32(&c, i == 2 ? 2 : 3);
+            wname(&c, "TILES009.ART", 12), w32(&c, (unsigned)a.n);
+            wname(&c, "PALETTE.DAT", 12), w32(&c, sizeof game);
+            if (i != 2)
+                wname(&c, "LOOKUP.DAT", 12), w32(&c, (unsigned)len);
+            wbytes(&c, a.b, a.n), wbytes(&c, game, sizeof game);
+            if (i != 2)
+                wbytes(&c, lookup, len);
+            char rel[128];
+            mkdirs(dirs[i]);
+            snprintf(rel, sizeof rel, "%s/DUKE3D.GRP", dirs[i]);
+            put_file(rel, c.b, c.n);
+            if (make(dirs[i], "duke3d")) {
+                check(dirs[i], px, 0.5f, 0.52f, i ? 130 : 255, i ? 0 : 162, i ? 255 : 0, 2);
+                check(dirs[i], px, 0.5f, 0.645f, i ? 130 : 255, i ? 0 : 162, i ? 255 : 0, 2);
+            }
+        }
+    }
+
     /* Quake II: a PCX in the demo's pak (the full game's not there) */
     pcx(&c, 80, 60);
     mkdirs("q2/q2demo");

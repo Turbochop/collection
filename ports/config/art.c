@@ -480,6 +480,36 @@ static int raw320_decode(const uint8_t *b, size_t n, const uint8_t *pal, img *m)
     return 1;
 }
 
+/* Abuse's art/title.spe: the 320 x 200 title_screen named by startup.lsp and its own palette.
+ * The separate _hires pair is a portrait picture for the Macintosh version. */
+static int abuse_decode(const uint8_t *b, size_t n, img *m)
+{
+    if (n < 10 || memcmp(b, "SPEC1.0", 8))
+        return 0;
+    const uint8_t *pic = NULL, *pal = NULL;
+    size_t at = 10;
+    for (unsigned left = rd16(b + 8); left; left--) {
+        /* type, name length including NUL, name, flags, size and offset */
+        if (n - at < 11)
+            return 0;
+        unsigned type = b[at], len = b[at + 1];
+        const uint8_t *name = b + at + 2;
+        if (!len || len > n - at - 11 || name[len - 1])
+            return 0;
+        size_t size = rd32(name + len + 1), off = rd32(name + len + 5);
+        if (off > n || size > n - off)
+            return 0;
+        const uint8_t *p = b + off;
+        if (type == 4 && name_eq((const char *)name, len - 1, "title_screen") && size == 4 + 64000 &&
+            rd16(p) == 320 && rd16(p + 2) == 200)
+            pic = p + 4;
+        if (type == 2 && name_eq((const char *)name, len - 1, "palette") && size == 2 + 768 && rd16(p) == 256)
+            pal = p + 2;
+        at += 11 + len;
+    }
+    return pic && pal && raw320_decode(pic, 64000, pal, m);
+}
+
 #ifdef PND_OVERLAY
 #include "overlay/art_decoders.inc"
 #endif
@@ -929,7 +959,8 @@ static int duke_title(const char *dir, const char *archs, uint8_t *rgba)
 #endif
 /* ---- what each game's picture is ------------------------------------------------------------- */
 
-enum { K_PIC, K_DOOMPIC, K_RAW320, K_GLXS, K_DOOMLOGO };   /* K_DOOMLOGO: a Doom picture, see-through where its columns have no pixels */
+/* K_DOOMLOGO: a Doom picture, see-through where its columns have no pixels */
+enum { K_PIC, K_DOOMPIC, K_RAW320, K_GLXS, K_DOOMLOGO, K_ABUSE };
 typedef struct {
     const char *arch, *entry;       /* archives and entries, '|' between: the first found (arch "": files) */
     int kind;
@@ -938,7 +969,7 @@ typedef struct {
     int fit;
 } layer;
 
-enum { SP_NONE, SP_DUKE, SP_OVERLAY };      /* SP_OVERLAY: the first of the overlay's own (overlay/art_code.inc) */
+enum { SP_NONE, SP_DUKE, SP_FIRST, SP_OVERLAY };  /* SP_OVERLAY: the first of the overlay's own (overlay/art_code.inc) */
 typedef struct { const char *id; int special; layer l[3]; } recipe;
 
 #define WHOLE { 0, 0, 0, 0 }
@@ -982,8 +1013,9 @@ static const recipe RECIPES[] = {
     { "cavestory", SP_NONE, { { "", "data/bkMoon.pbm", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_STRETCH },
               { "", "data/Title.pbm", K_PIC, NULL, NULL, { 0.0f, 0.0f, 0.43f, 0.69f }, { 0.12f, 0.06f, 0.88f, 0.40f },
                 FIT_CONTAIN } } },
-    { "abuse", SP_NONE, { { "", "icon.bmp", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_CONTAIN },
-                          { "", "data/icon.bmp", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_CONTAIN } } },
+    /* The game files may be under data/ on a manual install. Keep the icon as a fallback. */
+    { "abuse", SP_FIRST, { { "", "art/title.spe|data/art/title.spe", K_ABUSE, NULL, NULL, WHOLE, WHOLE, FIT_STRETCH },
+                           { "", "icon.bmp|data/icon.bmp", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_CONTAIN } } },
     /* Tyrian: the painting of the player's ship in flight that the freeware's ship editor shows */
     { "tyrian", SP_NONE, { { "", "tshp2.pcx", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_STRETCH } } },
     /* GLExcess (0.25.0): the demo's title, the blue face with its logo (data/logoxs.raw, 512 x 512) */
@@ -1099,6 +1131,8 @@ static int layer_draw(const char *dir, const layer *l, uint8_t *rgba)
         ok = doompic_decode(b, n, pal, &m, l->kind == K_DOOMLOGO);
     else if (l->kind == K_RAW320)
         ok = raw320_decode(b, n, pal, &m);
+    else if (l->kind == K_ABUSE)
+        ok = abuse_decode(b, n, &m);
     else if (l->kind == K_GLXS)
         ok = glxs_decode(b, n, &m);
     else {
@@ -1137,6 +1171,13 @@ static int art_make1(const char *dir, const recipe *r, uint8_t *rgba)
         rgba[4 * i] = rgba[4 * i + 1] = rgba[4 * i + 2] = 0, rgba[4 * i + 3] = 255;
     if (r->special == SP_DUKE)
         return duke_title(dir, r->l[0].arch, rgba);
+    /* Alternatives: draw only the first layer that gives a picture. */
+    if (r->special == SP_FIRST) {
+        for (int i = 0; i < 3 && r->l[i].arch; i++)
+            if (layer_draw(dir, &r->l[i], rgba))
+                return 1;
+        return 0;
+    }
 #ifdef PND_OVERLAY
 #include "overlay/art_make.inc"
 #endif
@@ -1187,7 +1228,7 @@ static void art_key(const char *dir, const recipe *r, char *key, size_t n)
         for (int i = 0; i < 3 && r->l[i].arch; i++) {
             size_t before = strlen(key);
             key_alts(key, n, dir, r->l[i].arch[0] ? r->l[i].arch : r->l[i].entry);
-            if (i == 0 && strlen(key) == before)
+            if (i == 0 && r->special != SP_FIRST && strlen(key) == before)
                 return;             /* the picture's own file is not there */
             if (r->l[i].pal_arch)
                 key_alts(key, n, dir, r->l[i].pal_arch);

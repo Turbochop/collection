@@ -302,6 +302,31 @@ static const rule TH07[] = {
     R("", "th07.dat", "", 1, 1, PAK_ANY, NULL, NULL),
     R("", "thbgm.dat", "", 1, 1, PAK_ANY, NULL, NULL),
 };
+/* Verify the US cartridge before Collection moves it out of the install folder.
+ * Match the three dump byte orders by content, independent of the player's filename. */
+static const long long PW64_SIZE[] = { 8388608, 0 };
+static const rule PW64[] = {
+    { "", "*.[zvn]64", "", 0, 0, PAK_ANY, NULL, NULL, NULL, NULL, PW64_SIZE, "pilotwings64.rom" },
+};
+
+static int pw64_cart(const char *path)
+{
+    /* Pass only a numeric file descriptor to the shell. The filename can contain anything. */
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    char cmd[96], sum[80] = "";
+    snprintf(cmd, sizeof cmd, "sha256sum < /proc/%ld/fd/%d", (long)getpid(), fd);
+    FILE *f = popen(cmd, "r");
+    int ok = f && fgets(sum, sizeof sum, f);
+    if (f && pclose(f))
+        ok = 0;
+    close(fd);
+    return ok && (!strncmp(sum, "32e3056e854bda2e1d79ce5d050548ffcdef51003aacb0a0fd0328c70eff31b2", 64) ||
+                  !strncmp(sum, "ce2aec86fab0f082a20775082b894d8c3bfe3984efb33521f56096c1dd70ac70", 64) ||
+                  !strncmp(sum, "5c4326a536d896c0e51521989e6a5c463c2b899198660ba8565bf76f52a6c739", 64));
+}
+
 /* kimchiman52's Animal Crossing: one whole GameCube image (.iso or .gcm) named Animal Crossing or GAFE01 */
 static const long long GC_DISC[] = { 1459978240LL, 0 };
 static const rule ANIMALCROSSING[] = {
@@ -476,6 +501,8 @@ static const game_rules GAMES[] = {
       "the six .DAT files (their Japanese names as they are) and the bgm folder from the game's folder"),
     G("th07", TH07, -1, "Touhou 7 needs the files of your own copy of the game at version 1.00b: th07.dat and "
       "thbgm.dat, both.", "th07.dat and thbgm.dat from the game's folder"),
+    G("pilotwings64", PW64, -1, "Pilotwings 64 needs an unmodified dump of your own USA Nintendo 64 cartridge.",
+      "the USA cartridge dump, uncompressed (8 MiB, .z64, .v64 or .n64)"),
     G("animalcrossing", ANIMALCROSSING, -1, "Animal Crossing needs the image of your own USA GameCube disc (GAFE01, "
       "revision 0) as a plain .iso or .gcm. Other formats (RVZ, CISO, NKit) are converted to ISO in Dolphin first.",
       "the disc's whole image (.iso or .gcm) with Animal Crossing or GAFE01 in its name"),
@@ -1149,6 +1176,8 @@ static void scan_game(const char *root, const game_rules *g, const char *dir, in
                     if (!*z)
                         continue;
                 }
+                if (r == PW64 && (fl[i].inst >= 0 || !pw64_cart(fl[i].path)))
+                    continue;
                 /* or by what it holds, wherever it lies */
                 if (!placed && !(r->holds && fl[i].inst < 0 && pak_holds(fl[i].path, r->holds)))
                     continue;
@@ -1211,7 +1240,7 @@ static void scan_game(const char *root, const game_rules *g, const char *dir, in
         const rule *r = &g->r[k];
         char ddir[PATHLEN];
         snprintf(ddir, sizeof ddir, "%s%s%s", gdir, *r->dest ? "/" : "", r->dest);
-        any = r->pattern && dst_has(ddir, r->pattern);
+        any = r->pattern && dst_has(ddir, r == PW64 ? r->as : r->pattern);
     }
     if (!needs && !any)
         p->complete = 0;
@@ -1863,7 +1892,7 @@ int install_size_mb(const char *game_id)
         { "tnt", 25 }, { "hexen", 25 }, { "deathkings", 10 }, { "heretic", 20 }, { "cavestory", 6 }, { "tyrian", 12 },
         { "abuse", 170 }, { "homeworld", 320 },
         { "mdk", 155 },
-        { "darkforces", 70 },
+        { "darkforces", 70 }, { "pilotwings64", 20 },
         { "crazytaxi", 1320 }, { "gigawing2", 150 }, { "zerogunner2", 150 }, { "chaosfield", 530 },
 #ifdef PND_OVERLAY
 #include "overlay/install_sizes.inc"

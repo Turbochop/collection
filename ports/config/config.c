@@ -231,6 +231,8 @@ static const game GAMES[] = {
       NULL, NULL },
     { "mdk", "MDK", "mdk", "run", "mdk", "MDK SDL",
       { "TRAVERSE/TRAVSPRT.BNI" }, { "Full game" }, "", "TRAVERSE, FALL3D, STREAM and MISC from MDK", NULL, NULL },
+    { "pilotwings64", "Pilotwings 64", "pilotwings64", "run", "pilotwings64", "Turbochop's native port",
+      { "pilotwings64.rom" }, { "USA" }, "", "Your USA cartridge dump (.z64, .v64 or .n64)", NULL, NULL },
     { "darkforces", "Dark Forces", "darkforces", "run", "darkforces-mister", "The Force Engine",
       { "DARK.GOB" }, { "Full game" }, "", "Four GOB files and the LFD folder from Dark Forces", NULL, NULL },
     /* Sega's Crazy Taxi, the arcade game and the Dreamcast game, each the game's own program built to run on the
@@ -3523,6 +3525,8 @@ static void game_dir(int g, char *p, size_t n) { snprintf(p, n, "%.511s", gdata[
 /* every size for every game (640 x 360 and 960 x 540 were the Quake games' alone at first) */
 static int res_ok(int g, int k)
 {
+    if (!strcmp(GAMES[g].id, "pilotwings64"))
+        return k == RES_DEF;
     /* Cave Story: the sizes of its engine's table that whole pixels fill: 640 x 480 and
      * 960 x 720 (its 320 x 240 view twice and three times over), 960 x 540 and 1280 x 720 (its
      * widescreen views). The game runs at 50 frames a second, which the GPU draws at these with room
@@ -3593,7 +3597,7 @@ static void size_scan(int g)
  * Textures, a switch for every game that is not 16 bits anyway */
 static int set_own(int g)
 {
-    static const char *none[] = { "duke3d", "cavestory", "abuse", "mdk", "darkforces" };
+    static const char *none[] = { "duke3d", "cavestory", "abuse", "mdk", "darkforces", "pilotwings64" };
     const char *id = GAMES[g].id;
     if (!strcmp(id, "q3") || !strcmp(id, "teamarena"))
         return SET_DL;
@@ -8114,6 +8118,10 @@ static const struct { const char *id, *text; } DESCS[] = {
              "Ported to MiSTer by Andrea Bogazzi using Pinedra GPU. "
              "Set resolution, FPS cap and filtering in Options > Video. "
              "https://github.com/asturur/mdk-sdl" },
+    { "pilotwings64", "Nintendo and Paradigm Simulation's 1996 flight game. Fly the Hang Glider, Rocket Belt "
+                       "and Gyrocopter. Turbochop's port uses the US decompilation and your own cartridge data. "
+                       "Left stick to steer, right stick to look. 640 x 480 interlaced. "
+                       "https://github.com/Turbochop/pilotwings64-pinedra" },
     { "darkforces", "Star Wars: Dark Forces (LucasArts, 1995). Infiltrate Imperial bases as Kyle Katarn. "
                     "Ported to MiSTer by Andrea Bogazzi using The Force Engine and Pinedra GPU. "
                     "Press Select for Graphics and input settings, Start to pause and F10 to switch renderers. "

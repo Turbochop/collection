@@ -30,6 +30,10 @@ p_Tomb Raider|openlara|run
 p_Cave Story|cavestory|run
 MVC2 Pinedra|mvc2|main
 CVS2 Pinedra|cvs2|main
+# (hust's two: the first line of each is the one Pinedra Collection starts, on the SPEC VR2 core; the second his
+# entry under _Other on Pinedra GPU)
+Ikaruga VR2|ikaruga|main|pinedra/vr2core/Pinedra SPEC VR2
+Under Defeat VR2|underdefeat|main|pinedra/vr2core/Pinedra SPEC VR2
 Ikaruga Pinedra|ikaruga|main
 Under Defeat Pinedra|underdefeat|main
 TH06|th06|main

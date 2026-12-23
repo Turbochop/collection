@@ -2699,6 +2699,27 @@ static const setting SETTINGS[] = {
     { "Ship inertia", "inertia", "Original: the ship speeds up over a few frames and drifts on after you let go, as "
       "in 1995. Off: full speed at once and a stop the moment you let go. The game's own demos keep the original.",
       2, 0, { "Original", "Off" }, { "1", "0" } },
+    /* The native Pilotwings launcher understands these rows when display.sh is installed. */
+    { "Graphics", "pw_preset", "Enhanced gives you a sharper picture and more distant detail. Normal uses 640 x 480, "
+      "original detail distances and MSAA.", 2, 0, { "Normal", "Enhanced" }, { "normal", "enhanced" } },
+    { "Frame rate", "pw_rate", "Draw 60 or 30 frames per second. Flight controls, time and replays run at the same speed.",
+      2, 0, { "60 fps", "30 fps" }, { "60", "30" } },
+    { "Aspect ratio", "pw_aspect", "4:3 suits a CRT. 16:9 shows more to either side on HDMI. Both outputs share this view.",
+      2, 0, { "4:3", "16:9" }, { "4:3", "16:9" } },
+    { "Advanced", "pw_panel", "Open the Enhanced settings. Back closes this tab and keeps your choices.",
+      1, 0, { "" }, { "" } },
+    { "Resolution", "pw_size", "Choose the internal picture size. At 16:9, 640 x 480 is anamorphic for a wide HDMI display.",
+      2, 0, { "High", "640 x 480" }, { "auto", "480" } },
+    { "Level of detail", "pw_lod", "Extended keeps detailed models visible 25% farther away. Original uses the cartridge distances.",
+      2, 0, { "Extended", "Original" }, { "125", "100" } },
+    { "Mipmaps", "pw_mips", "Reduce shimmer on distant surfaces. Menus and instruments keep their original textures.",
+      2, 0, { "On", "Off" }, { "1", "0" } },
+    { "MSAA", "pw_msaa", "Smooth polygon edges. This costs more at high resolutions.",
+      2, 0, { "Off", "On" }, { "0", "1" } },
+    { "Analogue camera", "pw_camera", "Smooth camera movement with the right stick. Off keeps the original C-button camera.",
+      2, 0, { "On", "Off" }, { "1", "0" } },
+    { "Restore defaults", "pw_reset", "Restore the five Advanced choices. Keep the current aspect ratio and frame rate.",
+      1, 0, { "" }, { "" } },
 #ifdef PND_OVERLAY
 #include "overlay/config_settings.inc"
 #endif
@@ -2731,7 +2752,9 @@ static const setting SETTINGS[] = {
 #define SET_IKA_FLIP 25                 /* ... Flip */
 #define SET_IKA_SCALE 26                /* ... HDMI integer scale */
 #define SET_INERTIA 27                  /* Tyrian's Ship inertia */
-#define SET_LAST SET_INERTIA            /* the last public row */
+enum { SET_PW_PRESET = SET_INERTIA + 1, SET_PW_RATE, SET_PW_ASPECT, SET_PW_PANEL, SET_PW_SIZE,
+       SET_PW_LOD, SET_PW_MIPS, SET_PW_MSAA, SET_PW_CAMERA, SET_PW_RESET };
+#define SET_LAST SET_PW_RESET            /* the last public row */
 #define MAX_ROWS 12                     /* rows a game's page shows at most */
 /* (rows after the last: the overlay's titles' own, numbered in overlay/config_set_defs.inc) */
 #ifdef PND_OVERLAY
@@ -2740,7 +2763,27 @@ static const setting SETTINGS[] = {
 _Static_assert(NSET == SET_LAST + 1, "SETTINGS: one row for each SET_ define, in order");
 #endif
 #define RES_240P_TEXT "640 x 240 (240p)"
+_Static_assert(NSET <= 64, "load_file presence mask");
 static int setv[NGAMES][NSET];
+static int pw_available, pw_tab;
+static int pw_game(int g) { return pw_available && !strcmp(GAMES[g].id, "pilotwings64"); }
+static int pw_rows(int g, int *rows)
+{
+    int n = 0;
+    if (pw_tab) {
+        for (int k = SET_PW_PANEL; k <= SET_PW_RESET; k++)
+            rows[n++] = k;
+    } else {
+        rows[n++] = SET_PW_PRESET;
+        rows[n++] = SET_PW_RATE;
+        if (setv[g][SET_PW_PRESET]) {
+            rows[n++] = SET_PW_ASPECT;
+            rows[n++] = SET_PW_PANEL;
+        }
+        rows[n++] = SET_SCAN;
+    }
+    return n;
+}
 
 /* A game's row's value K as the page and its menu name it, and the row's help: the row's own, but for Ikaruga's
  * Resolution (0.35.0), which names what the game draws. Its options.txt keeps lines=240 or 480 whatever Rotate says,
@@ -2751,6 +2794,8 @@ static int ika_turned(int g) { return !strcmp(GAMES[g].id, "ikaruga") && setv[g]
 
 static const char *opt_text(int g, int k, int v)
 {
+    if (k == SET_PW_SIZE && !v)
+        return setv[g][SET_PW_ASPECT] ? "1280 x 720" : "1024 x 768";
     if (k == SET_RES_MAIN && ika_turned(g))
         return v == 1 ? "360 x 480" : "480 x 640 (HDMI)";
     if (k == SET_RES_MAIN && !strcmp(GAMES[g].id, "ikaruga"))
@@ -3150,9 +3195,9 @@ static float sm_stop;
 
 /* the settings of settings/ID.cfg into v, the defaults where it has none; bit s set for each
  * setting it holds */
-static unsigned load_file(const char *id, const setting *set, int n, int *v)
+static uint64_t load_file(const char *id, const setting *set, int n, int *v)
 {
-    unsigned found = 0;
+    uint64_t found = 0;
     for (int s = 0; s < n; s++)
         v[s] = set[s].def;
     char p[1024], line[256];
@@ -3170,7 +3215,7 @@ static unsigned load_file(const char *id, const setting *set, int n, int *v)
             if (!strcmp(line, set[s].key))
                 for (int o = 0; o < set[s].n; o++)
                     if (!strcmp(eq + 1, set[s].val[o]))
-                        v[s] = o, found |= 1u << s;
+                        v[s] = o, found |= UINT64_C(1) << s;
     }
     fclose(f);
     return found;
@@ -3894,6 +3939,8 @@ static int invert_row(int g)
 static int nset(int g)
 {
     int rows[MAX_ROWS];
+    if (pw_game(g))
+        return pw_rows(g, rows);
     return main_game(g) ? (main_set(g) >= 0) + main_rows(g, rows) : ext_game(g) ? ext_rows(g, rows)
            : vr2_game(g) ? (vr2_set(g) >= 0) + 1 : NCOMMON + 1 + (set_own(g) >= 0) + addon_row(g) + invert_row(g);
 }
@@ -3901,6 +3948,11 @@ static int set_at(int g, int r)
 {
     if (r < 0 || r >= nset(g))
         return -1;
+    if (pw_game(g)) {
+        int rows[MAX_ROWS];
+        pw_rows(g, rows);
+        return rows[r];
+    }
     if (vr2_game(g))                    /* a game on the SPEC VR2 core: its Version where it has two, Analog video */
         return vr2_set(g) >= 0 && r == 0 ? vr2_set(g) : SET_SCAN;
     if (main_game(g)) {
@@ -4225,6 +4277,13 @@ static int save_game(int g)
 {
     int v[NSET];
     memcpy(v, setv[g], sizeof v);
+    if (pw_game(g)) {
+        for (int k = 0; k < NSET; k++)
+            if (!(k == SET_SCAN && v[k] > 0) &&
+                !(k >= SET_PW_PRESET && k < SET_PW_RESET && k != SET_PW_PANEL))
+                v[k] = -1;
+        return save_file_x(GAMES[g].id, GAMES[g].name, SETTINGS, NSET, v, NULL);
+    }
     if (main_game(g)) {                 /* gibletto's ports: version= (and Marvel vs. Capcom 2's rate_arcade= and rate_dc=) */
         for (int s = 0; s < NSET; s++)
             if (s != main_set(g) && !((s == SET_RATE_ARCADE || s == SET_RATE_DC) && rate_row(g)) &&
@@ -7578,7 +7637,7 @@ static void action(int a)
         else if (a == A_RIGHT && gbtn == 2)
             gbtn = 1;
         else if (gbtn == 1 && (a == A_OK || a == A_RIGHT))
-            gmode = 2, row = 0, sm_row = 0, fbtn = 0;
+            gmode = 2, row = 0, sm_row = 0, fbtn = 0, pw_tab = 0;
         else if (gbtn == 2 && a == A_OK)
             eng_start(g, ENG_UPDATE);   /* his release and his setup (main_setup), the game not started */
         else if (a == A_OK || a == A_PLAY)
@@ -7594,7 +7653,26 @@ static void action(int a)
         return;
     }
     /* its settings */
-    int nr = row_files(g) + 1;
+    int advanced = pw_game(g) && pw_tab;
+    if (pw_game(g)) {
+        int k = set_at(g, row);
+        if ((a == A_OK && k == SET_PW_PANEL) || (advanced && (a == A_BACK || a == A_LEFT))) {
+            pw_tab = !pw_tab;
+            row = 0;
+            while (row < nset(g) && set_at(g, row) != SET_PW_PANEL)
+                row++;
+            sm_row = (float)row;
+            fbtn = 0;
+            return;
+        }
+        if (a == A_OK && k == SET_PW_RESET) {
+            for (int s = SET_PW_SIZE; s <= SET_PW_CAMERA; s++)
+                setv[g][s] = SETTINGS[s].def;
+            say(save_game(g) ? "Defaults restored" : "Couldn't save the settings");
+            return;
+        }
+    }
+    int nr = advanced ? nset(g) : row_files(g) + 1;
     if (a == A_UP && row > 0)
         row--, fbtn = 0;
     else if (a == A_DOWN && row < nr - 1)
@@ -8120,7 +8198,7 @@ static const struct { const char *id, *text; } DESCS[] = {
              "https://github.com/asturur/mdk-sdl" },
     { "pilotwings64", "Nintendo and Paradigm Simulation's 1996 flight game. Fly the Hang Glider, Rocket Belt "
                        "and Gyrocopter. Turbochop's port uses the US decompilation and your own cartridge data. "
-                       "Left stick to steer, right stick to look. 640 x 480 interlaced. "
+                       "Left stick to steer, right stick to look. Choose Enhanced for higher resolutions or 16:9. "
                        "https://github.com/Turbochop/pilotwings64-pinedra" },
     { "darkforces", "Star Wars: Dark Forces (LucasArts, 1995). Infiltrate Imperial bases as Kyle Katarn. "
                     "Ported to MiSTer by Andrea Bogazzi using The Force Engine and Pinedra GPU. "
@@ -8686,7 +8764,8 @@ static void game_settings(int g, float x, float y, float iw, float bottom, float
 {
     /* where a sixth or seventh row (a game's own setting, a demo's Install) would push three lines of
      * help (two on a wide screen) out of the panel, the rows closer */
-    int nrow = row_files(g) + 1;
+    int advanced = pw_game(g) && pw_tab;
+    int nrow = advanced ? nset(g) : row_files(g) + 1;
     float rh2 = compact ? (two ? 37 : 40) : 52;
     float room = bottom - y - (compact ? 3 : 2) * ui_line_height(F_SMALL) * 1.3f - (compact ? 8 : 14);
     if (nrow * rh2 > room)
@@ -8711,9 +8790,22 @@ static void game_settings(int g, float x, float y, float iw, float bottom, float
         }
         if (k == SET_ADDON)             /* a long title: shorter, the label clear (setting_row's room) */
             vt = fit(F_SMALL, vt, iw - 34 - 14 - ui_text_width(F_ROW, SETTINGS[k].label) - 12 - 16 - 12);
+        if (k == SET_PW_PANEL || k == SET_PW_RESET) {
+            float my = y + s * rh2 + (rh2 - 6) / 2;
+            ui_text(F_ROW, x + 14, my - ui_line_height(F_ROW) / 2 - 1,
+                    k == SET_PW_RESET ? SETTINGS[k].label : advanced ? "Advanced" : "Show advanced",
+                    C(advanced && k == SET_PW_PANEL ? P_ACCENT : P_TEXT, a), 0);
+            if (k == SET_PW_PANEL) {
+                float cx = x + iw - 45;
+                ui_rect_outline(cx - 10, my - 10, 20, 20, 2, C(P_TEXT, a));
+                if (advanced)
+                    ui_rect(cx - 6, my - 6, 12, 12, C(P_ACCENT, a));
+            }
+            continue;
+        }
         setting_row(x, y + s * rh2, iw, rh2 - 6, SETTINGS[k].label, vt, foc, pop, a);
     }
-    int ri2 = row_install(g);
+    int ri2 = advanced ? -1 : row_install(g);
     if (ri2 >= 0) {
         /* a demo: the full game's row (a full game without music: the music's, one with add-ons in the
          * install folder: theirs), an action (A), no
@@ -8733,7 +8825,7 @@ static void game_settings(int g, float x, float y, float iw, float bottom, float
             ui_text(F_SMALL, x + iw - 34 - cw / 2, by + (bh - 28) / 2 + 5, what, C(P_TEXT, 0.85f * a), 1);
         }
     }
-    {
+    if (!advanced) {
         /* where its files are, and its two buttons, Move and Delete (Left and Right choose, A does
          * it): the one chosen yellow while the row has the focus */
         int rf = row_files(g), foc = gmode == 2 && row == rf;
@@ -12478,9 +12570,10 @@ int main(int argc, char **argv)
     data_settle();                      /* the update's move of the games' files (0.9.0) */
     names_settle();                     /* the cores' names (0.10.0), the shared core (0.13.0) */
     install_dest(data_path);
+    pw_available = exists("pilotwings64", "display.sh");
     for (int g = 0; g < NGAMES; g++)
     {
-        unsigned had = load_file(GAMES[g].id, SETTINGS, NSET, setv[g]);
+        uint64_t had = load_file(GAMES[g].id, SETTINGS, NSET, setv[g]);
         if (!(had & 1u << SET_FPS))
             setv[g][SET_FPS] = fps_default(g);
         if (!(had & 1u << SET_VSYNC))

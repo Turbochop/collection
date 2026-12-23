@@ -41,6 +41,7 @@ run gigawing2_install bash tests/gigawing2_install.sh
 run zerogunner2_install bash tests/zerogunner2_install.sh
 run chaosfield_install bash tests/chaosfield_install.sh
 run pilotwings64_install bash tests/pilotwings64_install.sh
+run pilotwings64_display sh ../pilotwings64/test-display.sh
 run pinned bash tests/pinned.sh
 run pins bash tests/pins.sh
 run prepare bash tests/prepare.sh

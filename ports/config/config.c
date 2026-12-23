@@ -276,10 +276,11 @@ static const game GAMES[] = {
 static const struct { const char *id, *core; } CORE_NAMES[] = {
     /* gibletto's ports: his shortcuts' setname, the name his MiSTer.ini section and main go by */
     { "mvc2", "MVC2 Pinedra" }, { "cvs2", "CVS2 Pinedra" },
-    /* hust's Ikaruga: its shortcut's setname, as its setup's MiSTer.ini section names it */
-    { "ikaruga", "Ikaruga Pinedra" },
-    /* hust's Under Defeat: the same, its setup's [Under Defeat Pinedra] */
-    { "underdefeat", "Under Defeat Pinedra" },
+    /* hust's Ikaruga: the setname its setup's MiSTer.ini section has for its program on the SPEC VR2 core (from its
+     * 0.5; "Ikaruga Pinedra" is its program on Pinedra GPU, which its own entry under _Other still starts) */
+    { "ikaruga", "Ikaruga VR2" },
+    /* hust's Under Defeat: the same, its setup's [Under Defeat VR2] (from its 0.4) */
+    { "underdefeat", "Under Defeat VR2" },
     /* kimchiman52's ports: their shortcuts' setname, as their setups' MiSTer.ini sections name them */
     { "th06", "TH06" }, { "th07", "TH07" }, { "animalcrossing", "ACGC" },
 #ifdef PND_OVERLAY
@@ -304,6 +305,8 @@ static const struct { const char *id, *core; } CORE_FILES[] = {
     { "gigawing2", VR2_CORE },
     { "zerogunner2", VR2_CORE },
     { "chaosfield", VR2_CORE },
+    { "ikaruga", VR2_CORE },            /* (these two with their own MiSTer main: main_vr2) */
+    { "underdefeat", VR2_CORE },
 #ifdef PND_OVERLAY
 #include "overlay/config_core_files.inc"
 #endif
@@ -319,12 +322,20 @@ static const char *core_file_of(int g)
             return CORE_FILES[i].core;
     return NULL;
 }
+static int main_game(int g);
 /* a game on the SPEC VR2 core: the game's own program, which draws through that core and not through the driver.
- * Its page has Analog video alone: no window to size, no textures or frame rate of the driver's */
+ * Its page has Analog video alone: no window to size, no textures or frame rate of the driver's. Not a port with
+ * its own MiSTer main (main_vr2), which is set up, started and shown as gibletto's are */
 static int vr2_game(int g)
 {
     const char *c = core_file_of(g);
-    return c && !strcmp(c, VR2_CORE);
+    return c && !strcmp(c, VR2_CORE) && !main_game(g);
+}
+/* ... and hust's Ikaruga and Under Defeat: that core, with their own MiSTer main */
+static int main_vr2(int g)
+{
+    const char *c = core_file_of(g);
+    return c && !strcmp(c, VR2_CORE) && main_game(g);
 }
 /* A game on that core with two versions (0.44.1): one entry, each version's files in a folder of its own in the data
  * folder, and on its page the Version row of gibletto's ports (SET_VER_MVC2: Arcade, Dreamcast), which lists the
@@ -446,7 +457,6 @@ static const char *data_path(const char *dir);
 static int data_offline(const char *dir, const char *path);
 /* gibletto's ports (below, with the paths) */
 static int main_dir(const char *dir);
-static int main_game(int g);
 static int ext_game(int g);
 static int ver_cmp(const char *a, const char *b);
 static unsigned main_versions(const char *id, const char *dir);
@@ -2699,6 +2709,10 @@ static const setting SETTINGS[] = {
     { "Ship inertia", "inertia", "Original: the ship speeds up over a few frames and drifts on after you let go, as "
       "in 1995. Off: full speed at once and a stop the moment you let go. The game's own demos keep the original.",
       2, 0, { "Original", "Off" }, { "1", "0" } },
+    /* hust's NAOMI ports (0.49.0): Chaos Field's from Collection's file, Ikaruga's and Under Defeat's their OSD's
+     * line of the same name (bios_path) */
+    { "NAOMI BIOS", "naomi_bios", "Starts through the arcade board's BIOS (from the game's zip or naomi.zip). Test "
+      "during its logo opens the system menu.", 2, 0, { "Off", "On" }, { "0", "1" } },
 #ifdef PND_OVERLAY
 #include "overlay/config_settings.inc"
 #endif
@@ -2731,7 +2745,8 @@ static const setting SETTINGS[] = {
 #define SET_IKA_FLIP 25                 /* ... Flip */
 #define SET_IKA_SCALE 26                /* ... HDMI integer scale */
 #define SET_INERTIA 27                  /* Tyrian's Ship inertia */
-#define SET_LAST SET_INERTIA            /* the last public row */
+#define SET_BIOS 28                     /* hust's NAOMI ports' NAOMI BIOS */
+#define SET_LAST SET_BIOS               /* the last public row */
 #define MAX_ROWS 12                     /* rows a game's page shows at most */
 /* (rows after the last: the overlay's titles' own, numbered in overlay/config_set_defs.inc) */
 #ifdef PND_OVERLAY
@@ -3395,12 +3410,15 @@ static void osd_files(int all)
         /* not gibletto's games (0.27.1): started from his own entries under _Other their OSD's lines are
          * theirs, saved in these files (they keep them as before); started from
          * here the daemon holds the analog bits and Aspect ratio and writes the position word for them.
-         * Until 0.27.0 this reset his players' OSD settings at every start */
-        if (g >= 0 && main_game(g))
+         * Until 0.27.0 this reset his players' OSD settings at every start.
+         * On the SPEC VR2 core (main_vr2) the clock alone is set: the framework takes it from this file at the
+         * core's load. The rest of the file stays theirs */
+        int own = g >= 0 && main_game(g);
+        if (own && !main_vr2(g))
             continue;
         snprintf(p, sizeof p, "%s/%s.CFG", dir, g < 0 ? CONFIG_CORE : core_of(g));
         unsigned char w[16] = { 0 };
-        int vr2 = g >= 0 && vr2_game(g);        /* (its clock too) */
+        int vr2 = own || (g >= 0 && vr2_game(g));       /* (its clock too) */
         FILE *f = fopen(p, "rb");
         int had = f != NULL;
         if (f) {
@@ -3408,13 +3426,13 @@ static void osd_files(int all)
                 w[0] = 0;
             fclose(f);
             unsigned cur = (unsigned)w[0] | (unsigned)w[1] << 8 | (unsigned)w[2] << 16 | (unsigned)w[3] << 24;
-            if ((cur & OSD_MASK) == b && (!vr2 || (w[8] & 0x0C) == vclk))
+            if ((own || (cur & OSD_MASK) == b) && (!vr2 || (w[8] & 0x0C) == vclk))
                 continue;
-        } else if ((!b && !(vr2 && vclk)) || (g >= 0 && !ready(g)))
+        } else if (((!b || own) && !(vr2 && vclk)) || (g >= 0 && !ready(g)))
             continue;
         unsigned nw = ((unsigned)w[0] | (unsigned)w[1] << 8 | (unsigned)w[2] << 16 | (unsigned)w[3] << 24) & ~OSD_MASK;
         nw |= b;
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 4 && !own; i++)
             w[i] = (unsigned char)(nw >> (8 * i));
         if (vr2)
             w[8] = (unsigned char)((w[8] & ~0x0C) | vclk);
@@ -3857,12 +3875,14 @@ static int main_rows(int g, int *rows)
             rows[n++] = SET_FREEPLAY_CVS2;
     } else if (!strcmp(GAMES[g].id, "ikaruga")) {
         /* Ikaruga (0.35.0): its OSD's options as well, in its options.txt (ika_read): chosen here before a start,
-         * where the OSD's take effect at the next (Reset game) */
-        rows[n++] = SET_RES_MAIN, rows[n++] = SET_SCAN, rows[n++] = SET_IKA_TEX, rows[n++] = SET_IKA_CHAIN;
-        rows[n++] = SET_IKA_MIPS, rows[n++] = SET_IKA_ROTATE, rows[n++] = SET_IKA_FLIP, rows[n++] = SET_IKA_SCALE;
-    } else if (!strcmp(GAMES[g].id, "underdefeat") || !strcmp(GAMES[g].id, "th06") || !strcmp(GAMES[g].id, "th07") ||
-               !strcmp(GAMES[g].id, "animalcrossing")) {
-        /* Under Defeat, and kimchiman52's: Analog video alone; the rest are their OSD's options */
+         * where the OSD's take effect at the next (Reset game). On the SPEC VR2 core those that count there: the
+         * size, the textures and the chain box are the arcade's (its file keeps what its Pinedra GPU entry has) */
+        rows[n++] = SET_SCAN, rows[n++] = SET_IKA_ROTATE, rows[n++] = SET_IKA_FLIP, rows[n++] = SET_IKA_SCALE;
+        rows[n++] = SET_BIOS;
+    } else if (!strcmp(GAMES[g].id, "underdefeat")) {
+        rows[n++] = SET_SCAN, rows[n++] = SET_BIOS;
+    } else if (!strcmp(GAMES[g].id, "th06") || !strcmp(GAMES[g].id, "th07") || !strcmp(GAMES[g].id, "animalcrossing")) {
+        /* kimchiman52's: Analog video alone; the rest are their OSD's options */
         rows[n++] = SET_SCAN;
     }
     return n;
@@ -3891,18 +3911,22 @@ static int invert_row(int g)
     return 0;
 }
 
+/* hust's NAOMI ports: NAOMI BIOS on the page (SET_BIOS). Chaos Field's is a line of Collection's file, which its
+ * run.sh reads; Ikaruga's and Under Defeat's is their own OSD's (bios_path) */
+static int bios_row(int g) { return !strcmp(GAMES[g].id, "chaosfield"); }
+
 static int nset(int g)
 {
     int rows[MAX_ROWS];
     return main_game(g) ? (main_set(g) >= 0) + main_rows(g, rows) : ext_game(g) ? ext_rows(g, rows)
-           : vr2_game(g) ? (vr2_set(g) >= 0) + 1 : NCOMMON + 1 + (set_own(g) >= 0) + addon_row(g) + invert_row(g);
+           : vr2_game(g) ? (vr2_set(g) >= 0) + 1 + bios_row(g) : NCOMMON + 1 + (set_own(g) >= 0) + addon_row(g) + invert_row(g);
 }
 static int set_at(int g, int r)
 {
     if (r < 0 || r >= nset(g))
         return -1;
     if (vr2_game(g))                    /* a game on the SPEC VR2 core: its Version where it has two, Analog video */
-        return vr2_set(g) >= 0 && r == 0 ? vr2_set(g) : SET_SCAN;
+        return vr2_set(g) >= 0 && r == 0 ? vr2_set(g) : r == (vr2_set(g) >= 0) ? SET_SCAN : SET_BIOS;
     if (main_game(g)) {
         int rows[MAX_ROWS];
         main_rows(g, rows);
@@ -4152,10 +4176,33 @@ static int ika_put(int g)
     return ika_write(&n);
 }
 
+/* NAOMI BIOS of Ikaruga and Under Defeat: their OSD's line, which their main keeps as the file naomi.on being there
+ * in games/DIR. 0: not a game of theirs */
+static int bios_path(int g, char *p, size_t n)
+{
+    if (!main_vr2(g))
+        return 0;
+    snprintf(p, n, "%s/games/%s/naomi.on", fat_base(), GAMES[g].dir);
+    return 1;
+}
+
+static int bios_put(int g)
+{
+    char p[800];
+    if (!bios_path(g, p, sizeof p) || (setv[g][SET_BIOS] == 1) == (access(p, F_OK) == 0))
+        return 1;
+    if (setv[g][SET_BIOS] != 1)
+        return unlink(p) == 0;
+    FILE *f = fopen(p, "w");
+    return f && fclose(f) == 0;
+}
+
 /* the rows' values from his files (On only where it says the On word) */
 static void main_file_get(int g)
 {
     char p[800], v[32];
+    if (bios_path(g, p, sizeof p))
+        setv[g][SET_BIOS] = access(p, F_OK) == 0;
     if (!strcmp(GAMES[g].id, "ikaruga")) {
         ika_get(g);
         return;
@@ -4182,11 +4229,12 @@ static int main_file_put(int g)
 {
     char d[700], p[800], v[32], line[64];
     int ok = 1;
-    if (!strcmp(GAMES[g].id, "ikaruga"))
-        return ika_put(g);
     snprintf(d, sizeof d, "%s/games/%s", fat_base(), GAMES[g].dir);
     if (access(d, F_OK) != 0)
         return 1;                       /* not set up: his setup's files come first */
+    ok = bios_put(g);
+    if (!strcmp(GAMES[g].id, "ikaruga"))
+        return ika_put(g) && ok;
     for (int i = 0; i < NMAIN_FILE; i++) {
         if (strcmp(MAIN_FILE[i].id, GAMES[g].id))
             continue;
@@ -4237,7 +4285,7 @@ static int save_game(int g)
     }
     if (vr2_game(g)) {                  /* a game on the SPEC VR2 core: version= where it has two, and Analog video */
         for (int s = 0; s < NSET; s++)
-            if (s != vr2_set(g) && !(s == SET_SCAN && v[s] > 0))
+            if (s != vr2_set(g) && !(s == SET_SCAN && v[s] > 0) && !(s == SET_BIOS && v[s] > 0 && bios_row(g)))
                 v[s] = -1;
         return save_file_x(GAMES[g].id, GAMES[g].name, SETTINGS, NSET, v, NULL);
     }
@@ -8008,21 +8056,23 @@ static const struct { const char *id, *text; } DESCS[] = {
               "https://github.com/gibletto/cvs2-naomi-dc" },
     { "ikaruga", "Treasure's 2001 vertical shooter for the NAOMI arcade board: switch your ship between light and "
                  "dark to absorb bullets of your own colour and chain kills of three of a kind. hust's port turns the "
-                 "arcade game's program back into C, run natively on the MiSTer and drawn by Pinedra GPU, from your "
+                 "arcade game's program back into C, run natively on the MiSTer, and the Pinedra SPEC VR2 core draws "
+                 "for it as the arcade board's graphics chip did. It needs your "
                  "own copy of MAME's ikaruga set: gdl-0010.chd and ikaruga.zip. The first start unpacks the GD-ROM, "
-                 "under a minute. Set the buttons once in the OSD, as for any core. The OSD also has the game's "
-                 "Resolution and its picture options. Hold Start and Coin for two seconds to quit. hust's port: "
+                 "under a minute. Set the buttons once in the OSD, as for any core. The OSD also has the arcade's "
+                 "Test menu and the start through the NAOMI's BIOS. Hold Start and Coin for two seconds to quit. hust's port: "
                  "https://archive.org/details/ikaruga-mister" },
     /* (0.39.6 said what Under Defeat 0.2's first start did: it went back to the menu once its unpacking was
      * done. From 0.2.1 the game starts right after unpacking, by the port's notes, so with the pin at 0.2.2
      * the sentence is gone, 0.42.1) */
     { "underdefeat", "G.Rev's 2005 vertical shooter for the NAOMI arcade board: a helicopter gunship you tilt to "
                      "aim, through land, sea and air battles. hust's port turns the arcade game's "
-                     "program back into C, run natively on the MiSTer and drawn by Pinedra GPU, from your own copy of "
+                     "program back into C, run natively on the MiSTer, and the Pinedra SPEC VR2 core draws for it as "
+                     "the arcade board's graphics chip did. It needs your own copy of "
                      "MAME's undefeat set: gdl-0035.chd and undefeat.zip. The first start unpacks the GD-ROM, a minute "
                      "or two. Set the "
-                     "buttons once in the OSD, as for any core. The OSD also has the game's Resolution "
-                     "and its picture options. Hold Start and Coin for two seconds to quit. hust's port: "
+                     "buttons once in the OSD, as for any core. The OSD also has the arcade's Test menu "
+                     "and the start through the NAOMI's BIOS. Hold Start and Coin for two seconds to quit. hust's port: "
                      "https://archive.org/details/underdefeat-mister" },
     { "th06", "Team Shanghai Alice's 2002 vertical bullet-hell shooter for Windows, the Embodiment of Scarlet Devil: "
               "Reimu or Marisa against a mist that covers Gensokyo. kimchiman52's port of GensokyoClub's "
@@ -8084,7 +8134,8 @@ static const struct { const char *id, *text; } DESCS[] = {
                     "as the arcade board's graphics chip did. It needs your own dump of the arcade's GD-ROM as MAME's "
                     "cfield set has it: gdl-0025.chd and cfield.zip. The install prepares the game's files, in about "
                     "two minutes. A is the shot, B the sword and X the field change. Select puts in a coin, then "
-                    "press Start. To leave, open the OSD and choose Quit to Pinedra Collection, or hold Start and "
+                    "press Start. F2 on a keyboard is the cabinet's Test button and opens the test menu. To leave, "
+                    "open the OSD and choose Quit to Pinedra Collection, or hold Start and "
                     "Select for two seconds. The port: https://archive.org/details/chaosfield-mister" },
     { "crazytaxi", "Sega's arcade hit of 1999 and its Dreamcast version of 2000: pick up passengers and race them "
                    "through the city before their time runs out. These are the games themselves. Their programs "

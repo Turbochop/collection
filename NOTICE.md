@@ -49,7 +49,7 @@ library, under the GNU Lesser General Public License, version 3 (github.com/cata
 The catalogue pins each tested release by its SHA-256. Pinedra Collection downloads it from its author's
 repository when a player installs the game.
 
-The Pinedra SPEC VR2 core, which Crazy Taxi's two versions, Giga Wing 2, Zero Gunner 2 and Chaos Field run on, comes with Pinedra Collection's release as its own
+The Pinedra SPEC VR2 core, which Crazy Taxi's two versions, Giga Wing 2, Zero Gunner 2, Chaos Field, Ikaruga and Under Defeat run on, comes with Pinedra Collection's release as its own
 repository releases it (github.com/pinedra-collection/pinedra-gpu-spec-vr2, the core file pinned by SHA-256 in
 `ports/vr2core`), under that repository's terms.
 

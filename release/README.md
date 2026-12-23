@@ -50,8 +50,8 @@ This release has:
 - Tyrian (OpenTyrian)
 - Marvel vs. Capcom 2 and Capcom vs. SNK 2 (gibletto's ports, which Pinedra
   Collection installs from his GitHub)
-- Ikaruga and Under Defeat (hust's ports, which Pinedra Collection installs
-  from archive.org)
+- Ikaruga and Under Defeat (hust's ports, drawn by the Pinedra SPEC VR2 core,
+  which Pinedra Collection installs from archive.org)
 - Super Geometry Dust (Turbochop's port, which Pinedra Collection installs
   from their GitHub)
 - Touhou 6, Touhou 7 and Animal Crossing (kimchiman52's ports, which
@@ -169,17 +169,21 @@ hust's archive.org item, and starts through its own MiSTer main program. It need
 arcade's GD-ROM as MAME's ikaruga set has it: gdl-0010.chd and ikaruga.zip.
 Its first start unpacks the GD-ROM, which takes under a minute. Until then its
 picture in Pinedra Collection is the title screen from libretro-thumbnails,
-after that one made from the game's own files. Its options (resolution, 3D
-textures, chain box, mipmaps, Rotate and Flip for a screen that lies flat or a
-monitor on its side, HDMI integer scale) are on its Settings in Pinedra
+after that one made from the game's own files. The Pinedra SPEC VR2 core draws
+for it. Its options (Rotate and Flip for a screen that lies flat or a monitor
+on its side, HDMI integer scale, NAOMI BIOS) are on its Settings in Pinedra
 Collection, where a change counts from the next launch, and in its OSD, where
-a change takes effect after Reset game. hust's port:
+a change takes effect after Reset game. NAOMI BIOS starts the game as the
+arcade board does, through the board's own start screens and with its system
+menu; the BIOS is in MAME's ikaruga.zip or naomi.zip. If you installed Ikaruga
+before it ran on this core, Pinedra Collection offers the update. hust's port:
 https://archive.org/details/ikaruga-mister
 
 Under Defeat is hust's port too, installed and started the same way. It needs
 the arcade's GD-ROM as MAME's undefeat set has it: gdl-0035.chd and
 undefeat.zip. Its first start unpacks the GD-ROM, which takes a minute or two.
-Its options are in its OSD. hust's port:
+The Pinedra SPEC VR2 core draws for it too, and it has the NAOMI BIOS option as
+Ikaruga has. Its other options are in its OSD. hust's port:
 https://archive.org/details/underdefeat-mister
 
 Touhou 6, Touhou 7 and Animal Crossing are kimchiman52's ports, which
@@ -291,7 +295,10 @@ needs the arcade's GD-ROM as MAME's cfield set has it: `gdl-0025.chd` and
 `cfield.zip`, both. Its program is downloaded when you install the game, so
 the MiSTer has to be online then. Right after that the install prepares the
 game's files, which takes about two minutes. A is the shot, B the sword and X
-the field change; Select puts in a coin. To leave, open the OSD and choose
+the field change; Select puts in a coin. F2 on a keyboard opens the arcade's
+test menu. NAOMI BIOS on the game's Settings starts it through the arcade
+board's own start screens; it needs the BIOS, which is in MAME's cfield.zip or
+in naomi.zip. To leave, open the OSD and choose
 Quit to Pinedra Collection. hust's port:
 https://archive.org/details/chaosfield-mister
 

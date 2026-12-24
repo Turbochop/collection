@@ -63,6 +63,8 @@ This release has:
   from their GitHub)
 - Touhou 6, Touhou 7 and Animal Crossing (kimchiman52's ports, which
   Pinedra Collection installs from their GitHub)
+- Power Stone 2 (kimchiman52's port: the Dreamcast game's own program, drawn
+  by the Pinedra SPEC VR2 core)
 - GLExcess, an OpenGL demo from 2001, and Voodoo Lights, a screensaver for
   3dfx's Voodoo from 1997
 
@@ -86,7 +88,7 @@ wrong"). News and new versions: https://www.patreon.com/pinedragpu
   GD-ROM, or an image of your own Dreamcast disc. For Ikaruga and Under
   Defeat: the arcade's GD-ROM. For Touhou 6 and 7: the files of your own copy
   of the Windows game. For Animal Crossing: an image of your own USA
-  GameCube disc.
+  GameCube disc. For Power Stone 2: an image of your own USA Dreamcast disc.
 - Keyboard and mouse, or a controller.
 - Any display the MiSTer can drive: HDMI, or analog video including 15 kHz
   CRTs. Games start at 640 × 480, which works everywhere.
@@ -211,6 +213,16 @@ Launch. Settings, General, Check for updates turns this off: nothing is asked,
 no UPDATE shows and no title pictures are downloaded until you turn it on
 again.
 New versions of Ikaruga and Under Defeat come with an update of Pinedra instead.
+
+Power Stone 2 is kimchiman52's port of Capcom's Dreamcast game, on the Pinedra
+SPEC VR2 core. It needs the image of your own USA disc (T-1211N, version
+1.000) as a `.gdi` or `.cue` with its track files, or a `.chd`; other releases
+don't work, and the install leaves them in the install folder. Its program is
+downloaded when you install the game, so the MiSTer has to be online then.
+Right after that the install takes the game's files out of the image, in a
+minute or two. Pads work as Dreamcast pads; set the buttons once in the OSD.
+To leave, open the OSD and choose Quit to Pinedra Collection. kimchiman52's
+port: https://github.com/kimchiman52/powerstone2-mister
 
 Start Pinedra Collection from the "Pinedra Collection" menu folder. The Games page shows
 every game as a picture, made on the MiSTer from the game's own files

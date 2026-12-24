@@ -281,6 +281,15 @@ static const game GAMES[] = {
     { "virtuatennis2", "Virtua Tennis 2", "virtuatennis2", "run", "port/vt2", "Tourniquet's port for the SPEC VR2 core",
       { "vt2.dec", "gds-0015a.chd" }, { "Arcade (NAOMI)", "Arcade (NAOMI)" }, "",
       "gds-0015a.chd and vtennis2.zip, as MAME names them", NULL, NULL },
+    /* Capcom's Power Stone 2 (Dreamcast, 2000), kimchiman52's port for the SPEC VR2 core, laid out as Chaos Field: the
+     * package's folder holds the start script and the pin of the port's release (source.txt, "URL SHA256 SIZE
+     * unpack"), pinedra_engine.py fetches the program and unpacks it beside, the player's disc image goes into disc/
+     * of the data folder (install.c) and the folder's prepare.sh takes the disc's files out of it (data/). No setup
+     * of the port's, no main of its own, no MiSTer.ini section. One version: no Version row. The data's
+     * alternatives: the disc's files once made (the image is not needed after that), else the image */
+    { "powerstone2", "Power Stone 2", "powerstone2", "run", "powerstone2", "kimchiman52's port for the SPEC VR2 core",
+      { "data/1ST_READ.BIN", "disc" }, { "Dreamcast", "Dreamcast" }, "",
+      "your USA Dreamcast disc's image (T-1211N, version 1.000)", NULL, NULL },
     /* Locomalito's Maldita Castilla (2012, freeware) through gmloader-next (ports/maldita), on Pinedra GPU's core with
      * the OpenGL ES 2 profile (CORE_FILES): the game's Android build, mygame.apk and game.droid, which Get the game
      * takes from the game's MiSTer release (install.c); its saves beside them */
@@ -330,6 +339,7 @@ static const struct { const char *id, *core; } CORE_FILES[] = {
     { "borderdown", VR2_CORE },
     { "ikaruga", VR2_CORE },            /* (these two with their own MiSTer main: main_vr2) */
     { "underdefeat", VR2_CORE },
+    { "powerstone2", VR2_CORE },
     { "maldita", ES2_CORE },
     { "virtuatennis2", VR2_CORE },
 #ifdef PND_OVERLAY
@@ -8459,6 +8469,13 @@ static const struct { const char *id, *text; } DESCS[] = {
                     "B the laser and X the ship's speed. Select puts in a coin, then press Start. To leave, open the OSD and choose Quit "
                     "to Pinedra Collection, or hold Start and Select for two seconds. The port: "
                     "https://archive.org/details/borderdown-mister" },
+    { "powerstone2", "Capcom's 2000 fighting game for the Dreamcast: up to four players brawl through stages that change "
+                     "as they fight, picking up weapons and the Power Stones that transform them. This is "
+                     "kimchiman52's port of the game to the MiSTer; the Pinedra SPEC VR2 core draws for it. It needs the image of your own USA disc (T-1211N, version 1.000). The install takes "
+                     "the game's files out of it, in a minute or two. Pads work as Dreamcast pads (A, B, X, Y, L, R "
+                     "and Start); set the buttons once in the OSD, as for any core. Saves go to the memory card in "
+                     "the game's folder. To leave, open the OSD and choose Quit to Pinedra Collection. The port: "
+                     "https://github.com/kimchiman52/powerstone2-mister" },
     { "crazytaxi", "Sega's arcade hit of 1999 and its Dreamcast version of 2000: pick up passengers and race them "
                    "through the city before their time runs out. These are the games themselves. Their programs "
                    "were turned back into C and built to run natively on the MiSTer, and the Pinedra SPEC VR2 core "
@@ -9628,6 +9645,7 @@ static const char *prep_text(int g, int from)
         { "chaosfield", "Unpacking the game's disc", "The files come from the disc image gdl-0025.chd" },
         { "virtuatennis2", "Unpacking the game's disc", "The game's file comes from the disc image gds-0015a.chd" },
         { "borderdown", "Unpacking the game's disc", "The files come from the disc image gdl-0023a.chd" },
+        { "powerstone2", "Unpacking the game's disc", "The files come from your disc image" },
         { "crazytaxi", "Unpacking the game's files", "The files come from your ROM sets or disc image" },
         { "pilotwings64", "Unpacking the game's data", "Graphics, levels and sound come from your cartridge dump" },
     };

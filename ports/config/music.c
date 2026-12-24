@@ -1202,6 +1202,8 @@ static const struct { const char *id, *src; } SRC[] = {
     { "maldita", "gm game.droid" },
     /* Homeworld: the streams of its music file, in the engine's own format, through its port's homeworld-music */
     { "homeworld", "hw HW_Music.wxd" },
+    /* Power Stone 2 (kimchiman52's port): the disc's ADX files, at the top of the files prepare.sh takes out of it */
+    { "powerstone2", "a data" },
 #ifdef PND_OVERLAY
 #include "overlay/music_src.inc"
 #endif

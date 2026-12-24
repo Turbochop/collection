@@ -269,6 +269,14 @@ static const game GAMES[] = {
     { "chaosfield", "Chaos Field", "chaosfield", "run", "chaosfield-vr2", "hust's port for the SPEC VR2 core",
       { "data/main.bin", "gdl-0025.chd" }, { "Arcade (NAOMI)", "Arcade (NAOMI)" }, "",
       "gdl-0025.chd and cfield.zip, as MAME names them", NULL, NULL },
+    /* Sega's Virtua Tennis 2 (NAOMI GD-ROM, 2001), Tourniquet's port too, laid out as Giga Wing 2: the pin of the
+     * port's release in source.txt, unpacked into port/. The player's dump of the GD-ROM goes into the data folder as
+     * it is (install.c), and the folder's prepare.sh has the program make what it reads from it (vt2.dec). One
+     * version: no Version row. The data's alternatives: the file once made (the GD-ROM is not needed after that), else
+     * the GD-ROM */
+    { "virtuatennis2", "Virtua Tennis 2", "virtuatennis2", "run", "port/vt2", "Tourniquet's port for the SPEC VR2 core",
+      { "vt2.dec", "gds-0015a.chd" }, { "Arcade (NAOMI)", "Arcade (NAOMI)" }, "",
+      "gds-0015a.chd and vtennis2.zip, as MAME names them", NULL, NULL },
     /* Locomalito's Maldita Castilla (2012, freeware) through gmloader-next (ports/maldita), on Pinedra GPU's core with
      * the OpenGL ES 2 profile (CORE_FILES): the game's Android build, mygame.apk and game.droid, which Get the game
      * takes from the game's MiSTer release (install.c); its saves beside them */
@@ -318,6 +326,7 @@ static const struct { const char *id, *core; } CORE_FILES[] = {
     { "ikaruga", VR2_CORE },            /* (these two with their own MiSTer main: main_vr2) */
     { "underdefeat", VR2_CORE },
     { "maldita", ES2_CORE },
+    { "virtuatennis2", VR2_CORE },
 #ifdef PND_OVERLAY
 #include "overlay/config_core_files.inc"
 #endif
@@ -8538,6 +8547,14 @@ static const struct { const char *id, *text; } DESCS[] = {
                     "Y the strong punch and R the fifth button. Select puts in a coin, then press Start. To leave, open "
                     "the OSD and choose Quit to Pinedra Collection, or hold Start and Select for two seconds. Port by "
                     "Tourniquet: https://gitlab.com/DecompRecomp/kofnw-recomp" },
+    { "virtuatennis2", "Sega's tennis game of 2001 for the NAOMI board, known as Power Smash 2 in Japan. This is the "
+                       "arcade game itself. Its program was turned back into C and built to run natively on the "
+                       "MiSTer, and the Pinedra SPEC VR2 core draws for it as the board's graphics chip did. It needs "
+                       "your own dump of the arcade's GD-ROM as MAME's vtennis2 set has it: gds-0015a.chd and "
+                       "vtennis2.zip, and no BIOS set. The install makes the game's file from them. A match needs the "
+                       "Processor clock at 1000 MHz (Settings, General) for 60 frames a second. To leave, open the "
+                       "OSD and choose Quit to Pinedra Collection. Port by Tourniquet: "
+                       "https://gitlab.com/DecompRecomp/vtennis2-recomp" },
     { "mdk", "Shiny Entertainment's 1997 third-person shooter. Guide Kurt Hectic through six minecrawlers "
              "with a ribbon parachute and a helmet-mounted sniper rifle. "
              "Ported to MiSTer by Andrea Bogazzi using Pinedra GPU. "
@@ -9665,6 +9682,7 @@ static const char *prep_text(int g, int from)
         { "zerogunner2", "Checking the game's ROMs", "Each ROM in zerogu2.zip is read and compared" },
         { "kofneowave", "Checking the game's ROMs", "Each ROM in kofnw.zip is read and compared" },
         { "chaosfield", "Unpacking the game's disc", "The files come from the disc image gdl-0025.chd" },
+        { "virtuatennis2", "Unpacking the game's disc", "The game's file comes from the disc image gds-0015a.chd" },
         { "crazytaxi", "Unpacking the game's files", "The files come from your ROM sets or disc image" },
         { "pilotwings64", "Unpacking the game's data", "Graphics, levels and sound come from your cartridge dump" },
     };

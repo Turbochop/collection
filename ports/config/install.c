@@ -283,6 +283,13 @@ static const rule CHAOSFIELD[] = {
     R("", "cfield.zip", "", 1, 1, PAK_ANY, NULL, NULL),
     R("", "naomi.zip", "", 0, 1, PAK_ANY, NULL, NULL),   /* the BIOS for NAOMI BIOS On, where cfield.zip has none */
 };
+/* Virtua Tennis 2 (ports/virtuatennis2, Tourniquet's port for the SPEC VR2 core): MAME's vtennis2 set, gds-0015a.chd
+ * with vtennis2.zip (the PIC, whose key decrypts the disc's image), both needed, into the game's folder as they are.
+ * The folder's prepare.sh makes what the program reads from them */
+static const rule VIRTUATENNIS2[] = {
+    R("", "gds-0015a.chd", "", 1, 1, PAK_ANY, NULL, NULL),
+    R("", "vtennis2.zip", "", 1, 1, PAK_ANY, NULL, NULL),
+};
 /* hust's Under Defeat, as Ikaruga: MAME's undefeat set, gdl-0035.chd with undefeat.zip (the PIC, and the NAOMI's
  * BIOS and default settings EEPROM the game takes from it), into roms/undefeat, both needed; the PIC by itself
  * (317-5117-jpn.pic) along when it is there */
@@ -532,6 +539,8 @@ static const game_rules GAMES[] = {
       "BIOS set.", "zerogu2.zip"),
     G("kofneowave", KOFNEOWAVE, -1, "KOF Neowave needs the arcade game's ROM set as MAME names it: kofnw.zip. No BIOS "
       "set.", "kofnw.zip"),
+    G("virtuatennis2", VIRTUATENNIS2, -1, "Virtua Tennis 2 needs the arcade's GD-ROM as MAME's vtennis2 set has it: "
+      "gds-0015a.chd and vtennis2.zip, both. No BIOS set.", "gds-0015a.chd and vtennis2.zip"),
     GS("openlara", TR, GOG_TR, "Tomb Raider (1996) is on GOG and Steam (Tomb Raider I).",
       "GAME.GOG and GAME.DAT (the CD image, plus 02.mp3 to 10.mp3 for the music), or the CD's DATA and FMV folders"),
     G("homeworld", HOMEWORLD, 2, "Homeworld is sold in the Homeworld Remastered Collection on GOG and Steam, which "
@@ -1922,6 +1931,7 @@ int install_size_mb(const char *game_id)
         { "darkforces", 70 }, { "pilotwings64", 20 },
         { "crazytaxi", 1320 }, { "gigawing2", 150 }, { "zerogunner2", 150 }, { "chaosfield", 530 }, { "maldita", 120 },
         { "kofneowave", 230 },    /* a set with other file names is written out a second time */
+        { "virtuatennis2", 300 },
 #ifdef PND_OVERLAY
 #include "overlay/install_sizes.inc"
 #endif

@@ -1105,6 +1105,8 @@ static const recipe RECIPES[] = {
     { "chaosfield@thumb", SP_NONE, { { "", "chaosfield.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
     /* Virtua Tennis 2 (Tourniquet's port for the SPEC VR2 core): as Giga Wing 2 */
     { "virtuatennis2@thumb", SP_NONE, { { "", "virtuatennis2.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
+    /* Border Down (hust's port for the SPEC VR2 core): as Chaos Field */
+    { "borderdown@thumb", SP_NONE, { { "", "borderdown.png", K_PIC, NULL, NULL, WHOLE, WHOLE, FIT_COVER } } },
     /* Homeworld: one of the game's own screenshots, the Mothership with a fighter wing (Homeworld.big's
      * screenshots/r1mothership.jpg, 800 x 600, stored) */
     { "homeworld", SP_NONE, { { "Homeworld.big", "screenshots/r1mothership.jpg", K_PIC, NULL, NULL, WHOLE, WHOLE,
@@ -1177,6 +1179,8 @@ const char *art_thumb(const char *id)
                         "Star%20Wars_%20Dark%20Forces.png" },
         { "virtuatennis2", "https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Naomi/main/Named_Titles/"
                            "Virtua%20Tennis%202%20_%20Power%20Smash%202%20%28Rev%20A%29%20%28GDS-0015A%29.png" },
+        { "borderdown", "https://raw.githubusercontent.com/libretro-thumbnails/Sega_-_Naomi/main/Named_Titles/"
+                        "Border%20Down%20%28Rev%20A%29%20%28GDL-0023A%29.png" },
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++)
         if (!strcmp(T[i].id, id))

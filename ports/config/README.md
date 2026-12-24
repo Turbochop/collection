@@ -37,10 +37,8 @@ CRT shows it whole) or at 1280 x 720 on HDMI.
   the Quake III Arena demo, Cave Story, GLExcess's textures and soundtrack). Ports by others are
   downloaded from their authors' releases at the pinned version and installed by the author's own setup.
 - **The ports' new releases.** At its start Collection asks GitHub's API for the latest release of
-  each port it installs from its author's release, gibletto's two, hust's two and kimchiman52's three
-  (hust's: their archive.org item's `latest.txt`, a line as `source.txt`'s, `ia_latest`; gibletto's and
-  kimchiman52's: `ghrel.h`, a tag
-  may start with a "v", which it reads without; in the background, a call each, only with a certificate list:
+  each port it installs from its author's release, gibletto's two and kimchiman52's three
+  (`ghrel.h`, a tag may start with a "v", which it reads without; in the background, a call each, only with a certificate list:
   update_all's, else the one Pinedra ships, `pinedra/cacert.pem`). Without an answer (a MiSTer just
   switched on may have no network or no clock yet) it asks again every minute until GitHub answers, then
   every 15 minutes while it runs; the launch log says why a question failed. The repository's address

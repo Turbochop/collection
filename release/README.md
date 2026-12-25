@@ -626,6 +626,23 @@ package: install the new package the same way. Settings, saves and game
 files stay. Files from the previous version that the new one no longer has
 get removed.
 
+Pinedra Collection also tells you when a new release is out. When it starts
+it looks at the update database, and if there is a newer release than yours
+a notice says so and shows what the release brings. **Update now** downloads
+the new files and starts Pinedra Collection again. **Later** closes the
+notice, which comes once for each release. After that an exclamation mark
+at the Settings tab reminds you, and Settings, Update has the same button.
+This updates Pinedra the way update_all does, and nothing else on the
+MiSTer, so you can use either. With Settings, General, Check for updates
+off, Pinedra Collection does not look and shows no notice.
+
+A MiSTer set up with the offline package gets the notice too when it is
+online. There **Update now** also adds Pinedra to update_all: it puts
+`downloader_pinedra_gpu.ini` into the card's top folder, so later updates
+come the same way, and update_all keeps Pinedra up to date as well if you
+run it. **Later** leaves the MiSTer as it is, and the next offline package
+installs as before.
+
 Some games get their program from their own project (Crazy Taxi and Giga
 Wing 2, for example). After an update, Pinedra Collection downloads their
 new programs in the background while it runs. A line at the bottom shows the

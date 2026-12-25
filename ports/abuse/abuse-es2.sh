@@ -4,7 +4,9 @@
 cd "$(dirname "$0")" || exit 1
 PKG=$PWD
 PND_DIR=abuse
-. "$PKG/../settings.sh" abuse
+# Give settings.sh its own arguments even on shells that ignore arguments to dot.
+load_settings() { . "$PKG/../settings.sh"; }
+load_settings abuse
 [ "${pnd_data_ok:-0}" = 1 ] || exit 1
 D=$pnd_data
 DATA=$D

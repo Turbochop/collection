@@ -48,6 +48,7 @@ run pilotwings64_install bash tests/pilotwings64_install.sh
 run pilotwings64_display sh ../pilotwings64/test-display.sh
 run maldita_install bash tests/maldita_install.sh
 run pinned bash tests/pinned.sh
+run sgd_storage bash tests/sgd_storage.sh
 run pins bash tests/pins.sh
 run prepare bash tests/prepare.sh
 run gog_language bash tests/gog_language.sh

@@ -72,7 +72,10 @@ Pinedra Collection downloads the Quake, Doom, Heretic and Duke Nukem 3D
 shareware episodes and the Quake III Arena demo for you ("Get the demo"), and
 Cave Story, Tyrian and Maldita Castilla, which are freeware, whole ("Get the
 game"). "Get the game" also downloads Abuse, GLExcess, Voodoo Lights and Super
-Geometry Dust.
+Geometry Dust. For Super Geometry Dust, **Move** in the game's Settings takes the high scores
+and in-game settings with the game. **Delete** removes them too. To keep them, use the
+[standalone uninstall script](https://github.com/Turbochop/super-geometry-dust-pinedra/releases/latest/download/uninstall_super_geometry_dust.sh)
+from the port's release instead.
 More games are coming in later releases.
 
 This is a beta: please report anything that breaks (see "When something goes

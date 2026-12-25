@@ -674,7 +674,6 @@ static void games_scan(void)
             if (gs[i].installed && gs[i].data >= 0 && gs[i].hver[0] && gs[i].pver[0] &&
                 ver_cmp(gs[i].hver, gs[i].pver) < 0)
                 gs[i].installed = 0;
-            ggone[i] = 0;
         }
         atomic_store(&gs[i].bytes, -1);
         size_scan(i);
@@ -954,11 +953,11 @@ static int ia_dir(const char *dir) { return !strcmp(dir, "ikaruga") || !strcmp(d
 /* a port its author releases with his own setup, which Pinedra Collection runs (0.29.0: Turbochop's Super
  * Geometry Dust): the package names his release (DIR/source.txt: "URL SHA256 SIZE SETUP FATVAR"), Get the
  * game downloads it from his GitHub and runs SETUP out of it (ext_setup), which installs the game into
- * games/pinedra/DIR on the SD card (his paths: no Move, no Delete); the package's run.sh starts it there */
+ * the selected games/pinedra/DIR. Move and Delete treat it as one game folder. */
 static int ext_dir(const char *dir) { return !strcmp(dir, "super-geometry-dust"); }
 static int ext_game(int g) { return ext_dir(GAMES[g].dir); }
-/* gibletto's ports and these: their files stay where their author's setup put them */
-static int no_move(int g) { return main_game(g) || ext_game(g); }
+/* Ports with their own MiSTer main still have fixed install paths. */
+static int no_move(int g) { return main_game(g); }
 
 /* a game's versions, as his shortcuts name them to his main (<file path>: --arcade, --dc), and the
  * files that tell each is there, in a folder below games/DIR, as his launchers look for them
@@ -1149,8 +1148,13 @@ static const char *data_path(const char *dir)
     char key[64];
     int best = -1, rank = 0;
     if (ext_dir(dir)) {
-        snprintf(p, sizeof p, "%s/games/pinedra/%s", fat_base(), dir);    /* (his setup's place) */
-        return p;
+        /* Earlier releases always installed here, without a paths.cfg line.
+         * Keep finding those installs if the default games drive changed. */
+        char exe[700];
+        snprintf(p, sizeof p, "%s/games/pinedra/%s", fat_base(), dir);
+        snprintf(exe, sizeof exe, "%s/SuperGeometryDust-pinedra", p);
+        if (access(exe, F_OK) == 0)
+            return p;
     }
     if (main_dir(dir)) {
         /* gibletto's ports: games/DIR (not games/pinedra/DIR) on the first drive that holds a version's
@@ -1588,6 +1592,10 @@ static int copy_file(const char *p, const char *to, const struct stat *st)
         atomic_fetch_add(&mv.done, (long long)k);
     }
     ok = !ferror(in) && ok;
+    /* This author's game folder includes its own launcher and program.
+     * A cross-drive copy made with fopen loses their execute bits. */
+    if (ok && ext_dir(mv.dir) && (st->st_mode & 0111) && access(to, X_OK) != 0)
+        ok = fchmod(fileno(out), st->st_mode & 0777) == 0;
     fclose(in);
     ok = fclose(out) == 0 && ok;
     if (!ok) {
@@ -2071,6 +2079,34 @@ static void pin_remove(const char *dir)
     unlink(p);
 }
 
+/* The standalone installer also creates two shortcuts outside the game folder.
+ * Leave edited copies alone. Collection's own menu is handled by cores_sync. */
+static void ext_shortcuts_remove(void)
+{
+    static const struct { const char *name, *contents; } entries[] = {
+        { "pinedra/cores.d/super-geometry-dust.txt",
+          "p_Super Geometry Dust|games/pinedra/super-geometry-dust/run.sh\n" },
+        { "_Other/Super Geometry Dust (Pinedra).mgl",
+          "<mistergamedescription>\n  <rbf>pinedra/config/Pinedra Collection</rbf>\n"
+          "  <setname same_dir=\"1\">p_Super Geometry Dust</setname>\n</mistergamedescription>\n" }
+    };
+    for (size_t i = 0; i < sizeof entries / sizeof entries[0]; i++) {
+        char path[1300], buf[256];
+        struct stat st;
+        snprintf(path, sizeof path, "%s/%s", fat_base(), entries[i].name);
+        if (lstat(path, &st) || !S_ISREG(st.st_mode))
+            continue;
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            size_t n = fread(buf, 1, sizeof buf, f);
+            int match = !ferror(f) && n == strlen(entries[i].contents) && !memcmp(buf, entries[i].contents, n);
+            fclose(f);
+            if (match)
+                unlink(path);
+        }
+    }
+}
+
 /* counting (ARG 0), then, once the player said so, deleting (1) */
 static void *del_thread(void *arg)
 {
@@ -2104,6 +2140,8 @@ static void *del_thread(void *arg)
             paths_put(del.key, NULL);
         if (!strncmp(del.key, "data.", 5))
             pin_remove(del.key + 5);    /* and the program its own repository gave (0.44.0) */
+        if (!strcmp(del.key, "data.super-geometry-dust"))
+            ext_shortcuts_remove();
     }
     atomic_store(&del.state, 4);
     return NULL;
@@ -5879,9 +5917,16 @@ static int ext_setup(int g)
     const char *d = GAMES[g].dir;
     snprintf(src, sizeof src, "%s/%s/VERSION", root, d);
     first_line(src, ver, sizeof ver);
-    snprintf(note, sizeof note, "%s/games/pinedra/%s/.pinedra-version", fat_base(), d);
+    char key[64], data[512];
+    snprintf(data, sizeof data, "%s", gdata[g]);
+    snprintf(key, sizeof key, "data.%s", d);
+    if (data_gone(g) || storage_of(stores, nstores, data) < 0) {
+        snprintf(eng_err, sizeof eng_err, "The game's drive isn't connected");
+        return 0;
+    }
+    snprintf(note, sizeof note, "%s/.pinedra-version", data);
     first_line(note, have, sizeof have);
-    snprintf(prog, sizeof prog, "%s/games/pinedra/%s/%s", fat_base(), d, GAMES[g].data[0]);
+    snprintf(prog, sizeof prog, "%s/%s", data, GAMES[g].data[0]);
     if (access(prog, F_OK) == 0 && (!have[0] || (ver[0] && ver_cmp(have, ver) >= 0)))
         return 1;
     snprintf(src, sizeof src, "%s/%s/source.txt", root, d);
@@ -5935,19 +5980,30 @@ static int ext_setup(int g)
     if (ok) {
         unlink(pkg);                    /* (its room in memory for the setup's) */
         atomic_store(&eng_phase, 2);
-        char cmd[2600], line[400], last[200] = "";
-        snprintf(cmd, sizeof cmd, "%s='%s' sh '%s/%s' 2>&1", var, fat_base(), tmp, setup);
-        FILE *p = popen(cmd, "r");
+        /* Pass paths as arguments, including spaces or quotes in drive names. */
+        char card[1200], folder[600], script[520], log[350], line[400], last[200] = "";
+        snprintf(card, sizeof card, "%s=%s", var, fat_base());
+        snprintf(folder, sizeof folder, "SGD_DATA=%s", data);
+        snprintf(script, sizeof script, "%s/%s", tmp, setup);
+        snprintf(log, sizeof log, "%s/setup.log", tmp);
+        char *args[] = { "env", card, folder, "sh", "-c", "exec sh \"$1\" 2>&1", "setup", script, NULL };
+        int st = eng_run(args, log, NULL);
+        FILE *p = fopen(log, "r");
         while (p && fgets(line, sizeof line, p)) {
             line[strcspn(line, "\r\n")] = 0;
             printf("%s setup: %s\n", d, line);
             if (line[0])
                 snprintf(last, sizeof last, "%.190s", line);
         }
-        int st = p ? pclose(p) : -1;
+        if (p)
+            fclose(p);
         if (st != 0)
             snprintf(eng_err, sizeof eng_err, "%s", last[0] ? last : "its setup ended with an error");
         ok = st == 0;
+    }
+    if (ok && (access(prog, F_OK) != 0 || !paths_put(key, data))) {
+        snprintf(eng_err, sizeof eng_err, "Couldn't verify or record the game's folder");
+        ok = 0;
     }
     if (ok && ver[0] && (f = fopen(note, "w")) != NULL) {
         fprintf(f, "%s\n", ver);
@@ -7970,7 +8026,7 @@ static void action(int a)
     else if (a == A_OK && row == row_files(g) && fbtn)
         del_open(g);
     else if (a == A_OK && row == row_files(g) && no_move(g))
-        say("Its files stay where its author's setup put them");     /* gibletto's ports and the like: no Move, no Delete */
+        say("Its files stay where its author's setup put them");     /* ports with their own MiSTer main */
     else if (a == A_OK && row == row_files(g))
         mv_open(g);
     else if (a == A_PLAY)
